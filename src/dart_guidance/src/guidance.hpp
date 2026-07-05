@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <sstream>
+#include <string>
 
 #include <sensor_msgs/msg/imu.hpp>
 
@@ -86,6 +88,60 @@ struct GuidanceResult
   double pitch_los_rate_rad_s{0.0};
   double yaw_overload_g{0.0};
   double pitch_overload_g{0.0};
+};
+
+/// @brief Snapshot of all ProportionalGuidance state for debugging / telemetry.
+struct GuidanceDebugState
+{
+  // Camera model
+  double fx{0.0};
+  double fy{0.0};
+  double cx{0.0};
+  double cy{0.0};
+
+  // Guidance parameters
+  double navigation_ratio{3.0};
+  double closing_velocity{15.0};
+  double position_to_rate_gain{0.0};
+  double yaw_angle_control_gain{0.0};
+  double pitch_angle_control_gain{0.0};
+  double max_overload_g{6.0};
+
+  // Roll compensation
+  bool roll_compensation{true};
+  double roll_sign{1.0};
+
+  // Filter selection
+  bool use_kalman_filter{true};
+  double rate_filter_alpha{-1.0};
+
+  // Runtime LOS rate filter state
+  double filtered_yaw_dot{0.0};
+  double filtered_pitch_dot{0.0};
+  bool has_filtered_rate{false};
+  bool has_last_los_b{false};
+
+  // Kalman filter parameters
+  double kalman_angle_variance{0.05};
+  double kalman_rate_variance{1.0};
+  double kalman_process_angle_variance{0.0001};
+  double kalman_process_rate_variance{0.02};
+  double kalman_measurement_angle_variance{0.0025};
+  double kalman_measurement_rate_variance{10.0};
+
+  // Kalman yaw filter internal state
+  bool yaw_kf_initialized{false};
+  double yaw_kf_angle{0.0};
+  double yaw_kf_rate{0.0};
+  double yaw_kf_p00{0.0};
+  double yaw_kf_p11{0.0};
+
+  // Kalman pitch filter internal state
+  bool pitch_kf_initialized{false};
+  double pitch_kf_angle{0.0};
+  double pitch_kf_rate{0.0};
+  double pitch_kf_p00{0.0};
+  double pitch_kf_p11{0.0};
 };
 
 class ProportionalGuidance
@@ -172,9 +228,69 @@ public:
       kalman_measurement_rate_variance_);
   }
 
+  /// @brief Predict Kalman filters forward on a frame-drop (no measurement).
+  ///
+  /// Advances both yaw and pitch filters by @p dt without incorporating
+  /// any observation.  The LOS finite-difference state is cleared so the
+  /// next valid frame will re-initialise the rate computation.
+  ///
+  /// Unlike reset(), this preserves the existing filter state — the
+  /// filters continue estimating even when measurements are absent.
+  void predictKalman(double dt)
+  {
+    last_los_b_.reset();
+    has_filtered_rate_ = false;
+    yaw_filter_.predict(dt);
+    pitch_filter_.predict(dt);
+  }
+
   GuidanceResult lostResult() const
   {
     return GuidanceResult{};
+  }
+
+  /// @brief Return a structured snapshot of every member variable.
+  GuidanceDebugState debugState() const
+  {
+    GuidanceDebugState s;
+    s.fx = fx_;
+    s.fy = fy_;
+    s.cx = cx_;
+    s.cy = cy_;
+    s.navigation_ratio = navigation_ratio_;
+    s.closing_velocity = closing_velocity_;
+    s.position_to_rate_gain = position_to_rate_gain_;
+    s.yaw_angle_control_gain = yaw_angle_control_gain_;
+    s.pitch_angle_control_gain = pitch_angle_control_gain_;
+    s.max_overload_g = max_overload_g_;
+    s.roll_compensation = roll_compensation_;
+    s.roll_sign = roll_sign_;
+    s.use_kalman_filter = use_kalman_filter_;
+    s.rate_filter_alpha = rate_filter_alpha_;
+    s.filtered_yaw_dot = filtered_yaw_dot_;
+    s.filtered_pitch_dot = filtered_pitch_dot_;
+    s.has_filtered_rate = has_filtered_rate_;
+    s.has_last_los_b = last_los_b_.has_value();
+    s.kalman_angle_variance = kalman_angle_variance_;
+    s.kalman_rate_variance = kalman_rate_variance_;
+    s.kalman_process_angle_variance = kalman_process_angle_variance_;
+    s.kalman_process_rate_variance = kalman_process_rate_variance_;
+    s.kalman_measurement_angle_variance = kalman_measurement_angle_variance_;
+    s.kalman_measurement_rate_variance = kalman_measurement_rate_variance_;
+
+    s.yaw_kf_initialized = yaw_filter_.isInitialized();
+    s.yaw_kf_angle = yaw_filter_.state()[0];
+    s.yaw_kf_rate = yaw_filter_.state()[1];
+    s.yaw_kf_p00 = yaw_filter_.covariance()[0];
+    s.yaw_kf_p11 = yaw_filter_.covariance()[3];
+
+    s.pitch_kf_initialized = pitch_filter_.isInitialized();
+    s.pitch_kf_angle = pitch_filter_.state()[0];
+    s.pitch_kf_rate = pitch_filter_.state()[1];
+    s.pitch_kf_p00 = pitch_filter_.covariance()[0];
+    s.pitch_kf_p11 = pitch_filter_.covariance()[3];
+
+    return s;
   }
 
   GuidanceResult update(
@@ -231,8 +347,8 @@ public:
       pitch_dot = filtered_rates[1];
     }
 
-    const double yaw_angle_gain = position_to_rate_gain_ + yaw_angle_control_gain_;
-    const double pitch_angle_gain = position_to_rate_gain_ + pitch_angle_control_gain_;
+    const double yaw_angle_gain = yaw_angle_control_gain_;
+    const double pitch_angle_gain = pitch_angle_control_gain_;
     const double yaw_command_rate = yaw_dot + yaw_angle_gain * yaw_angle;
     const double pitch_command_rate = pitch_dot + pitch_angle_gain * pitch_angle;
     const double yaw_overload_g =

@@ -135,48 +135,50 @@ public:
     initialized_ = true;
   }
 
-  /// @brief Run one predict + update cycle.
+  /// @brief Predict state forward by @p dt seconds — no measurement update.
   ///
-  /// If the filter has not been initialised yet, the very first call acts
-  /// like reset(@p angle, @p rate) and returns that initial state unchanged.
+  /// Advances the state estimate using the constant-velocity process model
+  /// and inflates the covariance with process noise.  Call this on every
+  /// frame where a measurement is unavailable (frame drop, temporary
+  /// occlusion, …) to keep the filter alive.
   ///
-  /// @param angle  Current measurement of the angle [rad].
-  /// @param rate   Current measurement of the angular rate [rad/s].
-  /// @param dt     Time step since the previous measurement [s].
-  ///               Values ≤ 0 are clamped to 0 (prediction degenerates to
-  ///               identity, only the measurement update is applied).
-  /// @return       Posterior state estimate {filtered_angle, filtered_rate}.
-  std::array<double, 2> step(double angle, double rate, double dt)
+  /// If the filter has not been initialised yet this is a no-op.
+  ///
+  /// @param dt  Time step [s].  Values ≤ 0 are silently ignored.
+  void predict(double dt)
   {
-    // --- initialisation on first call ---
-    if (!initialized_) {
-      reset(angle, rate);
-      return x_;
+    if (!initialized_ || dt <= 0.0) {
+      return;
     }
 
-    // Clamp negative dt to zero (e.g. first frame or time reset).
-    dt = std::max(0.0, dt);
-
-    // ===================================================================
-    //  PREDICT
-    // ===================================================================
     // State transition:  x = F · x
     //   F = [[1, dt],
     //        [0,  1]]
     x_[0] = x_[0] + dt * x_[1];   // angle += dt · rate
 
     // Covariance prediction:  P = F · P · F^T + Q
-    // Expanded by hand (2×2) to avoid a matrix-library dependency.
     const double p00 = p_[0] + dt * (p_[2] + p_[1]) + dt * dt * p_[3] +
       process_angle_variance_;
     const double p01 = p_[1] + dt * p_[3];
     const double p10 = p_[2] + dt * p_[3];
     const double p11 = p_[3] + process_rate_variance_;
     p_ = {p00, p01, p10, p11};
+  }
 
-    // ===================================================================
-    //  UPDATE
-    // ===================================================================
+  /// @brief Incorporate a measurement (update only, no prediction).
+  ///
+  /// When the filter has not been initialised yet this acts like
+  /// reset(@p angle, @p rate).
+  ///
+  /// @param angle  Measured angle [rad].
+  /// @param rate   Measured angular rate [rad/s].
+  void update(double angle, double rate)
+  {
+    if (!initialized_) {
+      reset(angle, rate);
+      return;
+    }
+
     // Innovation covariance:  S = P + R   (H = I)
     const double s00 = p_[0] + measurement_angle_variance_;
     const double s01 = p_[1];
@@ -186,7 +188,7 @@ public:
 
     // Bail out if S is (near-)singular – numerical safeguard.
     if (std::abs(det) < 1e-12) {
-      return x_;
+      return;
     }
 
     // Kalman gain:  K = P · S⁻¹
@@ -229,7 +231,17 @@ public:
       left[2] + krkt[2],
       left[3] + krkt[3],
     };
+  }
 
+  /// @brief Combined predict + update (convenience for normal frames).
+  ///
+  /// Equivalent to @code predict(dt); update(angle, rate); @endcode
+  ///
+  /// @return Posterior state estimate {filtered_angle, filtered_rate}.
+  std::array<double, 2> step(double angle, double rate, double dt)
+  {
+    predict(dt);
+    update(angle, rate);
     return x_;
   }
 

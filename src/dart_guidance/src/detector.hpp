@@ -32,7 +32,6 @@ public:
     double min_area,
     double min_circularity,
     double max_aspect_ratio_diff,
-    double fallback_min_area,
     int median_kernel)
   : h_low_(h_low),
     s_low_(s_low),
@@ -43,7 +42,6 @@ public:
     min_area_(min_area),
     min_circularity_(min_circularity),
     max_aspect_ratio_diff_(max_aspect_ratio_diff),
-    fallback_min_area_(fallback_min_area),
     median_kernel_(median_kernel % 2 == 1 ? median_kernel : median_kernel + 1)
   {
     median_kernel_ = std::max(1, median_kernel_);
@@ -172,7 +170,6 @@ private:
   double min_area_{3.0};
   double min_circularity_{0.2};
   double max_aspect_ratio_diff_{0.8};
-  double fallback_min_area_{1.0};
   int median_kernel_{1};
 };
 

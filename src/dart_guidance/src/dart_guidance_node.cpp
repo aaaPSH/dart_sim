@@ -259,7 +259,7 @@ private:
     const double dt = imageDt(msg);
     const auto detection = detector_->detect(cv_ptr->image);
     if (!detection.detected) {
-      guidance_.reset();
+      guidance_.predictKalman(dt);
       if (publish_zero_on_lost_) {
         publishZeroOverload();
       }
