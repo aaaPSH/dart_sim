@@ -11,6 +11,7 @@
 #include <geometry_msgs/msg/twist.hpp>
 #include <ignition/math/Vector3.hh>
 #include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/float64.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -47,6 +48,22 @@ public:
     if (sdf->HasElement("align_min_speed_mps")) {
       align_min_speed_mps_ = sdf->Get<double>("align_min_speed_mps");
     }
+    if (sdf->HasElement("pitch_overload_topic")) {
+      pitch_overload_topic_ = sdf->Get<std::string>("pitch_overload_topic");
+    }
+    if (sdf->HasElement("yaw_overload_topic")) {
+      yaw_overload_topic_ = sdf->Get<std::string>("yaw_overload_topic");
+    }
+    if (sdf->HasElement("overload_mass_kg")) {
+      overload_mass_kg_ = sdf->Get<double>("overload_mass_kg");
+    }
+    if (sdf->HasElement("max_overload_g")) {
+      max_overload_g_ = std::abs(sdf->Get<double>("max_overload_g"));
+    }
+    if (sdf->HasElement("overload_command_timeout_sec")) {
+      overload_command_timeout_sec_ =
+        std::max(0.0, sdf->Get<double>("overload_command_timeout_sec"));
+    }
 
     link_ = model_->GetLink(link_name_);
     ros_node_ = gazebo_ros::Node::Get();
@@ -68,6 +85,18 @@ public:
       [this](geometry_msgs::msg::Twist::SharedPtr msg) {
         this->OnTwist(msg);
       });
+    pitch_overload_sub_ = ros_node_->create_subscription<std_msgs::msg::Float64>(
+      pitch_overload_topic_,
+      rclcpp::QoS(10),
+      [this](std_msgs::msg::Float64::SharedPtr msg) {
+        this->OnPitchOverload(msg);
+      });
+    yaw_overload_sub_ = ros_node_->create_subscription<std_msgs::msg::Float64>(
+      yaw_overload_topic_,
+      rclcpp::QoS(10),
+      [this](std_msgs::msg::Float64::SharedPtr msg) {
+        this->OnYawOverload(msg);
+      });
 
     update_connection_ = gazebo::event::Events::ConnectWorldUpdateBegin(
       [this](const gazebo::common::UpdateInfo &) {
@@ -77,12 +106,18 @@ public:
     RCLCPP_INFO(
       ros_node_->get_logger(),
       "Dart velocity plugin loaded for model [%s], link [%s], topic [%s], "
-      "align_with_velocity=%s.",
+      "align_with_velocity=%s, overload topics=[%s, %s].",
       model_->GetName().c_str(), link_name_.c_str(), topic_name_.c_str(),
-      align_with_velocity_ ? "true" : "false");
+      align_with_velocity_ ? "true" : "false",
+      pitch_overload_topic_.c_str(), yaw_overload_topic_.c_str());
   }
 
 private:
+  double ClampOverload(double value) const
+  {
+    return std::max(-max_overload_g_, std::min(max_overload_g_, value));
+  }
+
   void OnTwist(const geometry_msgs::msg::Twist::SharedPtr msg)
   {
     ignition::math::Vector3d linear(msg->linear.x, msg->linear.y, msg->linear.z);
@@ -107,6 +142,22 @@ private:
     pending_angular_ = angular;
     command_pending_ = true;
     alignment_active_ = align_with_velocity_;
+  }
+
+  void OnPitchOverload(const std_msgs::msg::Float64::SharedPtr msg)
+  {
+    std::lock_guard<std::mutex> lock(command_mutex_);
+    pitch_overload_g_ = ClampOverload(msg->data);
+    last_overload_command_time_ = std::chrono::steady_clock::now();
+    has_overload_command_ = true;
+  }
+
+  void OnYawOverload(const std_msgs::msg::Float64::SharedPtr msg)
+  {
+    std::lock_guard<std::mutex> lock(command_mutex_);
+    yaw_overload_g_ = ClampOverload(msg->data);
+    last_overload_command_time_ = std::chrono::steady_clock::now();
+    has_overload_command_ = true;
   }
 
   void OnUpdate()
@@ -136,6 +187,10 @@ private:
     if (alignment_active_) {
       AlignPoseToVelocity();
     }
+
+    if (guidance_active_) {
+      ApplyOverloadForce();
+    }
   }
 
   bool EnsureLink()
@@ -154,11 +209,46 @@ private:
     model_->SetAngularVel(angular);
     link_->SetLinearVel(linear);
     link_->SetAngularVel(angular);
+    guidance_active_ = true;
 
     RCLCPP_INFO(
       ros_node_->get_logger(),
       "Applied dart launch velocity: linear=(%.2f, %.2f, %.2f) m/s.",
       linear.X(), linear.Y(), linear.Z());
+  }
+
+  void ApplyOverloadForce()
+  {
+    double pitch_overload_g = 0.0;
+    double yaw_overload_g = 0.0;
+
+    {
+      std::lock_guard<std::mutex> lock(command_mutex_);
+      if (
+        overload_command_timeout_sec_ > 0.0 &&
+        has_overload_command_ &&
+        std::chrono::steady_clock::now() - last_overload_command_time_ >
+        std::chrono::duration<double>(overload_command_timeout_sec_))
+      {
+        pitch_overload_g_ = 0.0;
+        yaw_overload_g_ = 0.0;
+        has_overload_command_ = false;
+      }
+
+      pitch_overload_g = pitch_overload_g_;
+      yaw_overload_g = yaw_overload_g_;
+    }
+
+    if (std::abs(pitch_overload_g) < 1e-6 && std::abs(yaw_overload_g) < 1e-6) {
+      return;
+    }
+
+    constexpr double standard_gravity = 9.80665;
+    const ignition::math::Vector3d relative_force(
+      0.0,
+      overload_mass_kg_ * standard_gravity * yaw_overload_g,
+      overload_mass_kg_ * standard_gravity * pitch_overload_g);
+    link_->AddRelativeForce(relative_force);
   }
 
   void AlignPoseToVelocity()
@@ -202,6 +292,8 @@ private:
   gazebo::event::ConnectionPtr update_connection_;
   gazebo_ros::Node::SharedPtr ros_node_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr twist_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr pitch_overload_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float64>::SharedPtr yaw_overload_sub_;
 
   std::mutex command_mutex_;
   ignition::math::Vector3d pending_linear_{0.0, 0.0, 0.0};
@@ -209,15 +301,25 @@ private:
   ignition::math::Vector3d last_linear_{0.0, 0.0, 0.0};
   ignition::math::Vector3d last_angular_{0.0, 0.0, 0.0};
   std::chrono::steady_clock::time_point last_command_time_;
+  std::chrono::steady_clock::time_point last_overload_command_time_;
+  double pitch_overload_g_{0.0};
+  double yaw_overload_g_{0.0};
   bool has_recent_command_{false};
+  bool has_overload_command_{false};
   bool command_pending_{false};
   bool alignment_active_{false};
+  bool guidance_active_{false};
 
   std::string link_name_{"base_link"};
   std::string topic_name_{"/dart_projectile/launch_twist"};
+  std::string pitch_overload_topic_{"/dart_launcher/pitch_overload_g"};
+  std::string yaw_overload_topic_{"/dart_launcher/yaw_overload_g"};
   double duplicate_command_window_sec_{0.5};
   bool align_with_velocity_{true};
   double align_min_speed_mps_{0.2};
+  double overload_mass_kg_{0.05};
+  double max_overload_g_{10.0};
+  double overload_command_timeout_sec_{0.0};
 };
 
 }  // namespace dart_gazebo_plugins

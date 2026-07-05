@@ -141,7 +141,9 @@ class DartLauncherController(Node):
         self.get_logger().info(
             "Dart launcher ready. Topics: /dart_launcher/pitch_deg "
             "(std_msgs/Float64 degrees), /dart_launcher/load (std_msgs/Empty), "
-            "/dart_launcher/fire (std_msgs/Float64 m/s)."
+            "/dart_launcher/fire (std_msgs/Float64 m/s), "
+            "/dart_launcher/pitch_overload_g and /dart_launcher/yaw_overload_g "
+            "(std_msgs/Float64 g)."
         )
 
     def _read_dart_urdf(self) -> str:

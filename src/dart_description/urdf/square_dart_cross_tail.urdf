@@ -119,6 +119,11 @@
       <duplicate_command_window_sec>0.5</duplicate_command_window_sec>
       <align_with_velocity>false</align_with_velocity>
       <align_min_speed_mps>0.2</align_min_speed_mps>
+      <pitch_overload_topic>/dart_launcher/pitch_overload_g</pitch_overload_topic>
+      <yaw_overload_topic>/dart_launcher/yaw_overload_g</yaw_overload_topic>
+      <overload_mass_kg>0.05</overload_mass_kg>
+      <max_overload_g>10.0</max_overload_g>
+      <overload_command_timeout_sec>0.0</overload_command_timeout_sec>
     </plugin>
 
     <!--
