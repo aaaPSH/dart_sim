@@ -56,5 +56,30 @@ def generate_launch_description():
                 ],
                 output="screen",
             ),
+            Node(
+                package="dart_guidance_cpp",
+                executable="dart_guidance_node",
+                name="dart_guidance",
+                parameters=[
+                    {
+                        "image_topic": "/dart_projectile/nose_camera/image_raw",
+                        "imu_topic": "/dart_projectile/imu/data",
+                        "gyro_topic": "/dart_projectile/gyro/data",
+                        "pitch_overload_topic": "/dart_launcher/pitch_overload_g",
+                        "yaw_overload_topic": "/dart_launcher/yaw_overload_g",
+                        "fov_x_deg": 90.0,
+                        "fov_y_deg": 73.74,
+                        "yaw_output_sign": -1.0,
+                        "pitch_output_sign": 1.0,
+                        "max_overload_g": 6.0,
+                        "detector_min_area": 3.0,
+                        "detector_min_circularity": 0.2,
+                        "detector_max_aspect_ratio_diff": 0.8,
+                        "detector_fallback_min_area": 1.0,
+                        "detector_median_kernel": 1,
+                    }
+                ],
+                output="screen",
+            ),
         ]
     )
