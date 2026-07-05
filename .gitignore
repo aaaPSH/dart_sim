@@ -1,6 +1,46 @@
-/.agents
-/.codex
-/.vscode
-/build
-/install
-/log
+# Local tool and editor state
+/.agents/
+/.codex/
+/.vscode/
+.idea/
+
+# ROS 2 / colcon build products
+/build/
+/install/
+/log/
+/.colcon/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# CMake / C++ generated files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+*.o
+*.a
+*.so
+
+# ROS and Gazebo runtime artifacts
+/.ros/
+/.gazebo/
+*.bag
+*.db3
+rosbag2_*/
+*.log
+
+# OS and editor temporary files
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
