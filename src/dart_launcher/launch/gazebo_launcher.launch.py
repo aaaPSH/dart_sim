@@ -13,10 +13,12 @@ def generate_launch_description():
     launcher_dir = Path(get_package_share_directory("dart_launcher"))
     gazebo_dir = Path(get_package_share_directory("gazebo_ros"))
     urdf_path = launcher_dir / "urdf" / "pitch_dart_launcher.urdf"
+    default_world_path = launcher_dir / "worlds" / "dart_guidance_light.world"
     robot_description = urdf_path.read_text()
 
     gzserver = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(str(gazebo_dir / "launch" / "gzserver.launch.py"))
+        PythonLaunchDescriptionSource(str(gazebo_dir / "launch" / "gzserver.launch.py")),
+        launch_arguments={"world": LaunchConfiguration("world")}.items(),
     )
     gzclient = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(gazebo_dir / "launch" / "gzclient.launch.py")),
@@ -29,6 +31,11 @@ def generate_launch_description():
                 "gui",
                 default_value="true",
                 description='Set to "false" to run headless.',
+            ),
+            DeclareLaunchArgument(
+                "world",
+                default_value=str(default_world_path),
+                description="Gazebo world file to load.",
             ),
             gzserver,
             gzclient,

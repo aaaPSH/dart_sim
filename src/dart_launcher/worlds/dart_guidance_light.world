@@ -1,0 +1,66 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <world name="default">
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/</namespace>
+      </ros>
+      <update_rate>100.0</update_rate>
+    </plugin>
+
+    <include>
+      <uri>model://sun</uri>
+    </include>
+
+    <include>
+      <uri>model://ground_plane</uri>
+    </include>
+
+    <physics name="default_physics" type="ode">
+      <max_step_size>0.001</max_step_size>
+      <real_time_update_rate>1000</real_time_update_rate>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <!-- Green luminous target for the dart nose camera. -->
+    <model name="green_guidance_light">
+      <static>false</static>
+      <allow_auto_disable>false</allow_auto_disable>
+      <pose>24.652397 -3.338603 0.395000 0.0 0.0 0.0</pose>
+      <link name="light_body">
+        <gravity>false</gravity>
+        <inertial>
+          <mass>0.01</mass>
+          <inertia>
+            <ixx>0.000001</ixx>
+            <ixy>0.0</ixy>
+            <ixz>0.0</ixz>
+            <iyy>0.000001</iyy>
+            <iyz>0.0</iyz>
+            <izz>0.000001</izz>
+          </inertia>
+        </inertial>
+        <visual name="green_emissive_sphere">
+          <geometry>
+            <sphere>
+              <radius>0.07</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.0 1.0 0.0 1.0</ambient>
+            <diffuse>0.0 1.0 0.0 1.0</diffuse>
+            <specular>0.1 1.0 0.1 1.0</specular>
+            <emissive>0.0 3.0 0.0 1.0</emissive>
+          </material>
+        </visual>
+        <collision name="green_light_collision">
+          <geometry>
+            <sphere>
+              <radius>0.07</radius>
+            </sphere>
+          </geometry>
+        </collision>
+      </link>
+    </model>
+  </world>
+</sdf>

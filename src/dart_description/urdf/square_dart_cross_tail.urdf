@@ -157,7 +157,7 @@
     <sensor name="dart_nose_camera" type="camera">
       <pose>0.18 0.0 0.0 0.0 0.0 0.0</pose>
       <always_on>true</always_on>
-      <update_rate>30</update_rate>
+      <update_rate>60</update_rate>
       <visualize>true</visualize>
       <camera>
         <horizontal_fov>1.047</horizontal_fov>
@@ -281,8 +281,10 @@
       <link_name>base_link</link_name>
       <topic>/dart_projectile/launch_twist</topic>
       <duplicate_command_window_sec>0.5</duplicate_command_window_sec>
-      <align_with_velocity>false</align_with_velocity>
+      <accept_launch_once>true</accept_launch_once>
+      <align_with_velocity>true</align_with_velocity>
       <align_min_speed_mps>0.2</align_min_speed_mps>
+      <angular_damping>4.0</angular_damping>
       <pitch_overload_topic>/dart_launcher/pitch_overload_g</pitch_overload_topic>
       <yaw_overload_topic>/dart_launcher/yaw_overload_g</yaw_overload_topic>
       <overload_mass_kg>0.05</overload_mass_kg>

@@ -42,11 +42,17 @@ public:
     if (sdf->HasElement("duplicate_command_window_sec")) {
       duplicate_command_window_sec_ = sdf->Get<double>("duplicate_command_window_sec");
     }
+    if (sdf->HasElement("accept_launch_once")) {
+      accept_launch_once_ = sdf->Get<bool>("accept_launch_once");
+    }
     if (sdf->HasElement("align_with_velocity")) {
       align_with_velocity_ = sdf->Get<bool>("align_with_velocity");
     }
     if (sdf->HasElement("align_min_speed_mps")) {
       align_min_speed_mps_ = sdf->Get<double>("align_min_speed_mps");
+    }
+    if (sdf->HasElement("angular_damping")) {
+      angular_damping_ = std::max(0.0, sdf->Get<double>("angular_damping"));
     }
     if (sdf->HasElement("pitch_overload_topic")) {
       pitch_overload_topic_ = sdf->Get<std::string>("pitch_overload_topic");
@@ -99,16 +105,19 @@ public:
       });
 
     update_connection_ = gazebo::event::Events::ConnectWorldUpdateBegin(
-      [this](const gazebo::common::UpdateInfo &) {
-        this->OnUpdate();
+      [this](const gazebo::common::UpdateInfo & info) {
+        this->OnUpdate(info);
       });
 
     RCLCPP_INFO(
       ros_node_->get_logger(),
       "Dart velocity plugin loaded for model [%s], link [%s], topic [%s], "
-      "align_with_velocity=%s, overload topics=[%s, %s].",
+      "accept_launch_once=%s, align_with_velocity=%s, angular_damping=%.2f, "
+      "overload topics=[%s, %s].",
       model_->GetName().c_str(), link_name_.c_str(), topic_name_.c_str(),
+      accept_launch_once_ ? "true" : "false",
       align_with_velocity_ ? "true" : "false",
+      angular_damping_,
       pitch_overload_topic_.c_str(), yaw_overload_topic_.c_str());
   }
 
@@ -125,6 +134,10 @@ private:
     const auto now = std::chrono::steady_clock::now();
 
     std::lock_guard<std::mutex> lock(command_mutex_);
+    if (accept_launch_once_ && launch_command_accepted_) {
+      return;
+    }
+
     if (
       has_recent_command_ &&
       now - last_command_time_ < std::chrono::duration<double>(duplicate_command_window_sec_) &&
@@ -141,6 +154,7 @@ private:
     pending_linear_ = linear;
     pending_angular_ = angular;
     command_pending_ = true;
+    launch_command_accepted_ = true;
     alignment_active_ = align_with_velocity_;
   }
 
@@ -160,8 +174,16 @@ private:
     has_overload_command_ = true;
   }
 
-  void OnUpdate()
+  void OnUpdate(const gazebo::common::UpdateInfo & info)
   {
+    double dt = 0.0;
+    const double sim_time_sec = info.simTime.Double();
+    if (has_last_update_time_) {
+      dt = std::max(0.0, sim_time_sec - last_update_sim_time_sec_);
+    }
+    last_update_sim_time_sec_ = sim_time_sec;
+    has_last_update_time_ = true;
+
     ignition::math::Vector3d linear;
     ignition::math::Vector3d angular;
     bool apply_command = false;
@@ -186,6 +208,8 @@ private:
 
     if (alignment_active_) {
       AlignPoseToVelocity();
+    } else if (guidance_active_) {
+      ApplyAngularDamping(dt);
     }
 
     if (guidance_active_) {
@@ -215,6 +239,18 @@ private:
       ros_node_->get_logger(),
       "Applied dart launch velocity: linear=(%.2f, %.2f, %.2f) m/s.",
       linear.X(), linear.Y(), linear.Z());
+  }
+
+  void ApplyAngularDamping(double dt)
+  {
+    if (angular_damping_ <= 0.0 || dt <= 0.0) {
+      return;
+    }
+
+    const double scale = std::exp(-angular_damping_ * dt);
+    const auto angular_velocity = link_->WorldAngularVel() * scale;
+    model_->SetAngularVel(angular_velocity);
+    link_->SetAngularVel(angular_velocity);
   }
 
   void ApplyOverloadForce()
@@ -307,16 +343,21 @@ private:
   bool has_recent_command_{false};
   bool has_overload_command_{false};
   bool command_pending_{false};
+  bool launch_command_accepted_{false};
   bool alignment_active_{false};
   bool guidance_active_{false};
+  bool has_last_update_time_{false};
 
   std::string link_name_{"base_link"};
   std::string topic_name_{"/dart_projectile/launch_twist"};
   std::string pitch_overload_topic_{"/dart_launcher/pitch_overload_g"};
   std::string yaw_overload_topic_{"/dart_launcher/yaw_overload_g"};
   double duplicate_command_window_sec_{0.5};
+  bool accept_launch_once_{true};
   bool align_with_velocity_{true};
   double align_min_speed_mps_{0.2};
+  double angular_damping_{0.0};
+  double last_update_sim_time_sec_{0.0};
   double overload_mass_kg_{0.05};
   double max_overload_g_{10.0};
   double overload_command_timeout_sec_{0.0};

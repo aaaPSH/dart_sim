@@ -1,13 +1,31 @@
 <?xml version="1.0"?>
-<robot name="pitch_dart_virtual_link">
+<robot name="yaw_pitch_dart_virtual_link">
   <!--
     Pure virtual launcher frame tree.
     There is no physical launcher geometry. The control node publishes
-    pitch_joint and uses dart_spawn_link as the loaded dart attachment frame.
+    yaw_joint and pitch_joint, then uses dart_spawn_link as the loaded dart
+    attachment frame.
   -->
 
   <link name="base_link">
   </link>
+
+  <link name="yaw_link">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.01"/>
+      <inertia ixx="0.000001" ixy="0.0" ixz="0.0" iyy="0.000001" iyz="0.0" izz="0.000001"/>
+    </inertial>
+  </link>
+
+  <joint name="yaw_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="yaw_link"/>
+    <origin xyz="0.0 0.0 0.34" rpy="0.0 0.0 0.0"/>
+    <!-- Positive joint position turns launch direction toward world +Y. -->
+    <axis xyz="0.0 0.0 1.0"/>
+    <limit lower="-3.1416" upper="3.1416" effort="1.0" velocity="10.0"/>
+  </joint>
 
   <link name="pitch_link">
     <inertial>
@@ -18,9 +36,9 @@
   </link>
 
   <joint name="pitch_joint" type="revolute">
-    <parent link="base_link"/>
+    <parent link="yaw_link"/>
     <child link="pitch_link"/>
-    <origin xyz="0.0 0.0 0.34" rpy="0.0 0.0 0.0"/>
+    <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
     <!-- Positive joint position raises the launch direction upward. -->
     <axis xyz="0.0 -1.0 0.0"/>
     <limit lower="-0.0873" upper="1.3090" effort="1.0" velocity="10.0"/>

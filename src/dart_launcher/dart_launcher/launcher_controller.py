@@ -1,10 +1,14 @@
 import math
+import random
+import time
 from pathlib import Path
 from typing import Optional
 
 import rclpy
+from rclpy._rclpy_pybind11 import RCLError
 from ament_index_python.packages import get_package_share_directory
-from gazebo_msgs.srv import DeleteEntity, SpawnEntity
+from gazebo_msgs.msg import EntityState
+from gazebo_msgs.srv import DeleteEntity, SetEntityState, SpawnEntity
 from geometry_msgs.msg import Pose, Twist
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -17,10 +21,24 @@ def clamp(value: float, lower: float, upper: float) -> float:
     return max(lower, min(upper, value))
 
 
-def quaternion_from_y_pitch(pitch_rad: float):
-    """Return quaternion for rotation Ry(-pitch_rad)."""
-    half = -0.5 * pitch_rad
-    return 0.0, math.sin(half), 0.0, math.cos(half)
+def quaternion_multiply(q1, q2):
+    x1, y1, z1, w1 = q1
+    x2, y2, z2, w2 = q2
+    return (
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+    )
+
+
+def quaternion_from_yaw_pitch(yaw_rad: float, pitch_rad: float):
+    """Return quaternion for Rz(yaw_rad) * Ry(-pitch_rad)."""
+    yaw_half = 0.5 * yaw_rad
+    pitch_half = -0.5 * pitch_rad
+    q_yaw = (0.0, 0.0, math.sin(yaw_half), math.cos(yaw_half))
+    q_pitch = (0.0, math.sin(pitch_half), 0.0, math.cos(pitch_half))
+    return quaternion_multiply(q_yaw, q_pitch)
 
 
 class DartLauncherController(Node):
@@ -37,6 +55,9 @@ class DartLauncherController(Node):
         self.declare_parameter("pitch_min_deg", -5.0)
         self.declare_parameter("pitch_max_deg", 75.0)
         self.declare_parameter("initial_pitch_deg", 0.0)
+        self.declare_parameter("yaw_min_deg", -180.0)
+        self.declare_parameter("yaw_max_deg", 180.0)
+        self.declare_parameter("initial_yaw_deg", 0.0)
         self.declare_parameter("joint_state_rate_hz", 30.0)
         self.declare_parameter("launch_twist_topic", "/dart_projectile/launch_twist")
         self.declare_parameter("launch_command_repeat_count", 5)
@@ -54,16 +75,31 @@ class DartLauncherController(Node):
         self.declare_parameter("dart_spawn_y", 0.0)
         self.declare_parameter("dart_spawn_z", 0.055)
         self.declare_parameter("service_wait_timeout_sec", 5.0)
+        self.declare_parameter("guidance_light_enabled", True)
+        self.declare_parameter("guidance_light_model_name", "green_guidance_light")
+        self.declare_parameter("guidance_light_follow_launch_yaw", False)
+        self.declare_parameter("guidance_light_right_bearing_deg", 7.8)
+        self.declare_parameter("guidance_light_distance_m", 24.6)
+        self.declare_parameter("guidance_light_random_lateral_m", 0.28)
+        self.declare_parameter("guidance_light_move_duration_sec", 0.60)
+        self.declare_parameter("guidance_light_update_rate_hz", 60.0)
 
         self.use_gazebo = bool(self.get_parameter("use_gazebo").value)
         self.dart_model_name = str(self.get_parameter("dart_model_name").value)
         self.dart_link_name = str(self.get_parameter("dart_link_name").value)
         self.pitch_min_rad = math.radians(float(self.get_parameter("pitch_min_deg").value))
         self.pitch_max_rad = math.radians(float(self.get_parameter("pitch_max_deg").value))
+        self.yaw_min_rad = math.radians(float(self.get_parameter("yaw_min_deg").value))
+        self.yaw_max_rad = math.radians(float(self.get_parameter("yaw_max_deg").value))
         self.pitch_rad = clamp(
             math.radians(float(self.get_parameter("initial_pitch_deg").value)),
             self.pitch_min_rad,
             self.pitch_max_rad,
+        )
+        self.yaw_rad = clamp(
+            math.radians(float(self.get_parameter("initial_yaw_deg").value)),
+            self.yaw_min_rad,
+            self.yaw_max_rad,
         )
         self.launch_twist_topic = str(self.get_parameter("launch_twist_topic").value)
         self.launch_command_repeat_count = max(
@@ -100,6 +136,31 @@ class DartLauncherController(Node):
             float(self.get_parameter("dart_spawn_y").value),
             float(self.get_parameter("dart_spawn_z").value),
         )
+        self.guidance_light_enabled = bool(
+            self.get_parameter("guidance_light_enabled").value
+        )
+        self.guidance_light_model_name = str(
+            self.get_parameter("guidance_light_model_name").value
+        )
+        self.guidance_light_follow_launch_yaw = bool(
+            self.get_parameter("guidance_light_follow_launch_yaw").value
+        )
+        self.guidance_light_right_bearing_rad = math.radians(
+            float(self.get_parameter("guidance_light_right_bearing_deg").value)
+        )
+        self.guidance_light_distance_m = max(
+            0.0, float(self.get_parameter("guidance_light_distance_m").value)
+        )
+        self.guidance_light_random_lateral_m = max(
+            0.0, float(self.get_parameter("guidance_light_random_lateral_m").value)
+        )
+        self.guidance_light_move_duration_sec = max(
+            0.0, float(self.get_parameter("guidance_light_move_duration_sec").value)
+        )
+        guidance_light_update_rate_hz = max(
+            1.0, float(self.get_parameter("guidance_light_update_rate_hz").value)
+        )
+        self.guidance_light_update_period_sec = 1.0 / guidance_light_update_rate_hz
 
         self.dart_xml = self._read_dart_urdf()
         self.dart_spawned = False
@@ -112,17 +173,24 @@ class DartLauncherController(Node):
         self.launch_command_timer = None
         self.launch_command_msg: Optional[Twist] = None
         self.launch_command_remaining = 0
+        self.guidance_light_timer = None
+        self.guidance_light_start_time_sec = 0.0
+        self.guidance_light_start_pose: Optional[Pose] = None
+        self.guidance_light_target_pose: Optional[Pose] = None
+        self.guidance_light_warned_unavailable = False
 
         self.joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self.status_pub = self.create_publisher(String, "~/status", 10)
         self.launch_twist_pub = self.create_publisher(Twist, self.launch_twist_topic, 10)
 
         self.create_subscription(Float64, "~/pitch_deg", self._on_pitch_deg, 10)
+        self.create_subscription(Float64, "~/yaw_deg", self._on_yaw_deg, 10)
         self.create_subscription(Empty, "~/load", self._on_load, 10)
         self.create_subscription(Float64, "~/fire", self._on_fire, 10)
 
         self.spawn_client = self.create_client(SpawnEntity, "/spawn_entity")
         self.delete_client = self.create_client(DeleteEntity, "/delete_entity")
+        self.set_state_client = self.create_client(SetEntityState, "/set_entity_state")
         self.pause_client = self.create_client(EmptySrv, "/pause_physics")
         self.unpause_client = self.create_client(EmptySrv, "/unpause_physics")
 
@@ -140,10 +208,12 @@ class DartLauncherController(Node):
         )
         self.get_logger().info(
             "Dart launcher ready. Topics: /dart_launcher/pitch_deg "
-            "(std_msgs/Float64 degrees), /dart_launcher/load (std_msgs/Empty), "
-            "/dart_launcher/fire (std_msgs/Float64 m/s), "
+            "and /dart_launcher/yaw_deg (std_msgs/Float64 degrees), "
+            "/dart_launcher/load (std_msgs/Empty), /dart_launcher/fire "
+            "(std_msgs/Float64 m/s), "
             "/dart_launcher/pitch_overload_g and /dart_launcher/yaw_overload_g "
-            "(std_msgs/Float64 g)."
+            f"(std_msgs/Float64 g). Green guidance light moves for "
+            f"{self.guidance_light_move_duration_sec:.2f} s after each fire."
         )
 
     def _read_dart_urdf(self) -> str:
@@ -160,10 +230,10 @@ class DartLauncherController(Node):
     def _publish_joint_state(self) -> None:
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
-        msg.name = ["pitch_joint"]
-        msg.position = [self.pitch_rad]
-        msg.velocity = [0.0]
-        msg.effort = [0.0]
+        msg.name = ["yaw_joint", "pitch_joint"]
+        msg.position = [self.yaw_rad, self.pitch_rad]
+        msg.velocity = [0.0, 0.0]
+        msg.effort = [0.0, 0.0]
         self.joint_pub.publish(msg)
 
     def _on_pitch_deg(self, msg: Float64) -> None:
@@ -172,6 +242,16 @@ class DartLauncherController(Node):
         pitch_deg = math.degrees(self.pitch_rad)
         self._publish_status(f"pitch set to {pitch_deg:.2f} deg")
         self.get_logger().info(f"Pitch set to {pitch_deg:.2f} deg")
+
+        if self.use_gazebo and self.dart_loaded:
+            self.load_dart(clear_pending_fire=False)
+
+    def _on_yaw_deg(self, msg: Float64) -> None:
+        requested = math.radians(float(msg.data))
+        self.yaw_rad = clamp(requested, self.yaw_min_rad, self.yaw_max_rad)
+        yaw_deg = math.degrees(self.yaw_rad)
+        self._publish_status(f"yaw set to {yaw_deg:.2f} deg")
+        self.get_logger().info(f"Yaw set to {yaw_deg:.2f} deg")
 
         if self.use_gazebo and self.dart_loaded:
             self.load_dart(clear_pending_fire=False)
@@ -279,7 +359,8 @@ class DartLauncherController(Node):
             self.get_logger().info(f"Spawned dart entity '{self.dart_model_name}'.")
             self.dart_spawned = True
             self._publish_status(
-                f"dart loaded at {math.degrees(self.pitch_rad):.2f} deg"
+                f"dart loaded at pitch={math.degrees(self.pitch_rad):.2f} deg, "
+                f"yaw={math.degrees(self.yaw_rad):.2f} deg"
             )
         else:
             self.get_logger().warning(
@@ -312,6 +393,7 @@ class DartLauncherController(Node):
             self._publish_status("fire queued: waiting for dart spawn")
             return
 
+        launch_pose = self._loaded_dart_pose()
         self.dart_loaded = False
         self.dart_spawned = False
 
@@ -336,9 +418,11 @@ class DartLauncherController(Node):
 
         self._start_launch_twist_burst(twist)
         self._unpause_physics()
+        self._start_guidance_light_motion(launch_pose)
         self._publish_status(
             f"dart fired at {speed_mps:.2f} m/s and "
-            f"{math.degrees(self.pitch_rad):.2f} deg"
+            f"pitch={math.degrees(self.pitch_rad):.2f} deg, "
+            f"yaw={math.degrees(self.yaw_rad):.2f} deg"
         )
 
     def _start_launch_twist_burst(self, twist: Twist) -> None:
@@ -370,6 +454,161 @@ class DartLauncherController(Node):
             self.launch_command_timer.cancel()
             self.launch_command_timer = None
             self.launch_command_msg = None
+
+    def _start_guidance_light_motion(self, launch_pose: Pose) -> None:
+        if not self.guidance_light_enabled:
+            return
+
+        if self.guidance_light_timer is not None:
+            self.guidance_light_timer.cancel()
+            self.guidance_light_timer = None
+
+        center_pose = self._guidance_light_pose(launch_pose, lateral_offset_m=0.0)
+        random_lateral_m = random.uniform(
+            -self.guidance_light_random_lateral_m,
+            self.guidance_light_random_lateral_m,
+        )
+        target_pose = self._guidance_light_pose(
+            launch_pose, lateral_offset_m=random_lateral_m
+        )
+
+        self.guidance_light_start_time_sec = time.monotonic()
+        self.guidance_light_start_pose = center_pose
+        self.guidance_light_target_pose = target_pose
+        self._set_guidance_light_pose(center_pose)
+
+        self.get_logger().info(
+            "Guidance light moving to bearing right %.2f deg, distance %.2f m, "
+            "lateral offset %.3f m over %.3f s."
+            % (
+                math.degrees(self.guidance_light_right_bearing_rad),
+                self.guidance_light_distance_m,
+                random_lateral_m,
+                self.guidance_light_move_duration_sec,
+            )
+        )
+
+        if self.guidance_light_move_duration_sec <= 0.0:
+            self._set_guidance_light_pose(target_pose, log_result=True)
+            return
+
+        self.guidance_light_timer = self.create_timer(
+            self.guidance_light_update_period_sec,
+            self._update_guidance_light_motion,
+        )
+
+    def _update_guidance_light_motion(self) -> None:
+        if (
+            self.guidance_light_start_pose is None
+            or self.guidance_light_target_pose is None
+        ):
+            if self.guidance_light_timer is not None:
+                self.guidance_light_timer.cancel()
+                self.guidance_light_timer = None
+            return
+
+        elapsed_sec = time.monotonic() - self.guidance_light_start_time_sec
+        alpha = clamp(
+            elapsed_sec / self.guidance_light_move_duration_sec,
+            0.0,
+            1.0,
+        )
+        pose = self._interpolate_pose(
+            self.guidance_light_start_pose,
+            self.guidance_light_target_pose,
+            alpha,
+        )
+        self._set_guidance_light_pose(pose, log_result=alpha >= 1.0)
+
+        if alpha >= 1.0 and self.guidance_light_timer is not None:
+            self.guidance_light_timer.cancel()
+            self.guidance_light_timer = None
+
+    def _guidance_light_pose(self, launch_pose: Pose, lateral_offset_m: float) -> Pose:
+        if self.guidance_light_follow_launch_yaw:
+            bearing_rad = self.yaw_rad - self.guidance_light_right_bearing_rad
+        else:
+            bearing_rad = -self.guidance_light_right_bearing_rad
+        forward_x = math.cos(bearing_rad)
+        forward_y = math.sin(bearing_rad)
+        left_x = -forward_y
+        left_y = forward_x
+
+        pose = Pose()
+        pose.position.x = (
+            launch_pose.position.x
+            + self.guidance_light_distance_m * forward_x
+            + lateral_offset_m * left_x
+        )
+        pose.position.y = (
+            launch_pose.position.y
+            + self.guidance_light_distance_m * forward_y
+            + lateral_offset_m * left_y
+        )
+        pose.position.z = launch_pose.position.z
+        pose.orientation.w = 1.0
+        return pose
+
+    def _interpolate_pose(self, start: Pose, target: Pose, alpha: float) -> Pose:
+        pose = Pose()
+        pose.position.x = (
+            start.position.x + (target.position.x - start.position.x) * alpha
+        )
+        pose.position.y = (
+            start.position.y + (target.position.y - start.position.y) * alpha
+        )
+        pose.position.z = (
+            start.position.z + (target.position.z - start.position.z) * alpha
+        )
+        pose.orientation.w = 1.0
+        return pose
+
+    def _set_guidance_light_pose(self, pose: Pose, log_result: bool = False) -> None:
+        if not self.set_state_client.service_is_ready():
+            self.set_state_client.wait_for_service(timeout_sec=0.05)
+
+        if not self.set_state_client.service_is_ready():
+            if not self.guidance_light_warned_unavailable:
+                self.get_logger().warning(
+                    "Gazebo service '/set_entity_state' is not available; "
+                    "guidance light cannot be moved."
+                )
+                self.guidance_light_warned_unavailable = True
+            return
+
+        state = EntityState()
+        state.name = self.guidance_light_model_name
+        state.pose = pose
+        state.twist = Twist()
+        state.reference_frame = "world"
+
+        req = SetEntityState.Request()
+        req.state = state
+        future = self.set_state_client.call_async(req)
+        if log_result:
+            future.add_done_callback(
+                lambda future, pose=pose: self._on_guidance_light_set_complete(
+                    future, pose
+                )
+            )
+
+    def _on_guidance_light_set_complete(self, future, pose: Pose) -> None:
+        try:
+            result = future.result()
+        except Exception as exc:
+            self.get_logger().warning(f"SetEntityState for guidance light failed: {exc}")
+            return
+
+        if not result.success:
+            self.get_logger().warning(
+                "SetEntityState for guidance light returned false."
+            )
+            return
+
+        self.get_logger().info(
+            "Guidance light fixed at (%.3f, %.3f, %.3f)."
+            % (pose.position.x, pose.position.y, pose.position.z)
+        )
 
     def _wait_for_client(self, client, name: str) -> bool:
         if client.service_is_ready():
@@ -461,14 +700,20 @@ class DartLauncherController(Node):
         joint_x, joint_y, joint_z = self.pitch_joint_origin
         local_x, local_y, local_z = self.dart_spawn_offset
 
-        c = math.cos(self.pitch_rad)
-        s = math.sin(self.pitch_rad)
+        cp = math.cos(self.pitch_rad)
+        sp = math.sin(self.pitch_rad)
+        cy = math.cos(self.yaw_rad)
+        sy = math.sin(self.yaw_rad)
+
+        pitched_x = cp * local_x - sp * local_z
+        pitched_y = local_y
+        pitched_z = sp * local_x + cp * local_z
 
         pose = Pose()
-        pose.position.x = origin_x + joint_x + c * local_x - s * local_z
-        pose.position.y = origin_y + joint_y + local_y
-        pose.position.z = origin_z + joint_z + s * local_x + c * local_z
-        qx, qy, qz, qw = quaternion_from_y_pitch(self.pitch_rad)
+        pose.position.x = origin_x + joint_x + cy * pitched_x - sy * pitched_y
+        pose.position.y = origin_y + joint_y + sy * pitched_x + cy * pitched_y
+        pose.position.z = origin_z + joint_z + pitched_z
+        qx, qy, qz, qw = quaternion_from_yaw_pitch(self.yaw_rad, self.pitch_rad)
         pose.orientation.x = qx
         pose.orientation.y = qy
         pose.orientation.z = qz
@@ -476,7 +721,12 @@ class DartLauncherController(Node):
         return pose
 
     def _launch_direction(self):
-        return (math.cos(self.pitch_rad), 0.0, math.sin(self.pitch_rad))
+        cp = math.cos(self.pitch_rad)
+        return (
+            cp * math.cos(self.yaw_rad),
+            cp * math.sin(self.yaw_rad),
+            math.sin(self.pitch_rad),
+        )
 
 
 def main(args=None):
@@ -484,7 +734,7 @@ def main(args=None):
     node = DartLauncherController()
     try:
         rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
+    except (KeyboardInterrupt, ExternalShutdownException, RCLError):
         pass
     finally:
         node.destroy_node()
