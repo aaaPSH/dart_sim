@@ -1,0 +1,194 @@
+<?xml version="1.0"?>
+<robot name="square_dart_cross_tail">
+  <!-- Coordinate convention: +x points to the dart nose, -x points to the tail. -->
+  <material name="body_gray">
+    <color rgba="0.20 0.23 0.28 1.0"/>
+  </material>
+  <material name="tail_blue">
+    <color rgba="0.05 0.34 0.78 1.0"/>
+  </material>
+  <material name="tail_dark">
+    <color rgba="0.04 0.08 0.14 1.0"/>
+  </material>
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <mass value="0.05"/>
+      <inertia
+        ixx="0.00004"
+        ixy="0.0"
+        ixz="0.0"
+        iyy="0.00034"
+        iyz="0.0"
+        izz="0.00034"/>
+    </inertial>
+
+    <!-- Middle square dart body: 240 mm long, 40 mm square section. -->
+    <visual name="middle_square_body">
+      <origin xyz="0.04 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.24 0.04 0.04"/>
+      </geometry>
+      <material name="body_gray"/>
+    </visual>
+    <collision name="middle_square_body_collision">
+      <origin xyz="0.04 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.24 0.04 0.04"/>
+      </geometry>
+    </collision>
+
+    <!-- Rear tail spine connecting the four fins to the square body. -->
+    <visual name="tail_spine">
+      <origin xyz="-0.15 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.018 0.018"/>
+      </geometry>
+      <material name="tail_dark"/>
+    </visual>
+    <collision name="tail_spine_collision">
+      <origin xyz="-0.15 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.018 0.018"/>
+      </geometry>
+    </collision>
+
+    <!-- Cross tail fins: four thin plates around the x-axis. -->
+    <visual name="top_tail_fin">
+      <origin xyz="-0.15 0.0 0.05" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.004 0.06"/>
+      </geometry>
+      <material name="tail_blue"/>
+    </visual>
+    <collision name="top_tail_fin_collision">
+      <origin xyz="-0.15 0.0 0.05" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.004 0.06"/>
+      </geometry>
+    </collision>
+
+    <visual name="bottom_tail_fin">
+      <origin xyz="-0.15 0.0 -0.05" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.004 0.06"/>
+      </geometry>
+      <material name="tail_blue"/>
+    </visual>
+    <collision name="bottom_tail_fin_collision">
+      <origin xyz="-0.15 0.0 -0.05" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.004 0.06"/>
+      </geometry>
+    </collision>
+
+    <visual name="left_tail_fin">
+      <origin xyz="-0.15 0.05 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.06 0.004"/>
+      </geometry>
+      <material name="tail_blue"/>
+    </visual>
+    <collision name="left_tail_fin_collision">
+      <origin xyz="-0.15 0.05 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.06 0.004"/>
+      </geometry>
+    </collision>
+
+    <visual name="right_tail_fin">
+      <origin xyz="-0.15 -0.05 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.06 0.004"/>
+      </geometry>
+      <material name="tail_blue"/>
+    </visual>
+    <collision name="right_tail_fin_collision">
+      <origin xyz="-0.15 -0.05 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.14 0.06 0.004"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <gazebo>
+    <plugin name="dart_projectile_velocity_plugin" filename="libdart_projectile_velocity_plugin.so">
+      <link_name>base_link</link_name>
+      <topic>/dart_projectile/launch_twist</topic>
+      <duplicate_command_window_sec>0.5</duplicate_command_window_sec>
+      <align_with_velocity>false</align_with_velocity>
+      <align_min_speed_mps>0.2</align_min_speed_mps>
+    </plugin>
+
+    <!--
+      Gazebo Classic aerodynamic stabilization. The custom plugin above only
+      injects launch velocity; these LiftDragPlugin instances apply tail
+      aerodynamic forces and moments during flight.
+    -->
+    <plugin name="dart_tail_pitch_left" filename="libLiftDragPlugin.so">
+      <a0>0.0</a0>
+      <cla>1.2</cla>
+      <cda>0.02</cda>
+      <cma>0.0</cma>
+      <alpha_stall>0.8</alpha_stall>
+      <cla_stall>-0.6</cla_stall>
+      <cda_stall>0.4</cda_stall>
+      <cma_stall>0.0</cma_stall>
+      <cp>-0.15 0.05 0.0</cp>
+      <area>0.0042</area>
+      <air_density>1.2041</air_density>
+      <forward>1 0 0</forward>
+      <upward>0 0 1</upward>
+      <link_name>base_link</link_name>
+    </plugin>
+    <plugin name="dart_tail_pitch_right" filename="libLiftDragPlugin.so">
+      <a0>0.0</a0>
+      <cla>1.2</cla>
+      <cda>0.02</cda>
+      <cma>0.0</cma>
+      <alpha_stall>0.8</alpha_stall>
+      <cla_stall>-0.6</cla_stall>
+      <cda_stall>0.4</cda_stall>
+      <cma_stall>0.0</cma_stall>
+      <cp>-0.15 -0.05 0.0</cp>
+      <area>0.0042</area>
+      <air_density>1.2041</air_density>
+      <forward>1 0 0</forward>
+      <upward>0 0 1</upward>
+      <link_name>base_link</link_name>
+    </plugin>
+    <plugin name="dart_tail_yaw_top" filename="libLiftDragPlugin.so">
+      <a0>0.0</a0>
+      <cla>1.2</cla>
+      <cda>0.02</cda>
+      <cma>0.0</cma>
+      <alpha_stall>0.8</alpha_stall>
+      <cla_stall>-0.6</cla_stall>
+      <cda_stall>0.4</cda_stall>
+      <cma_stall>0.0</cma_stall>
+      <cp>-0.15 0.0 0.05</cp>
+      <area>0.0042</area>
+      <air_density>1.2041</air_density>
+      <forward>1 0 0</forward>
+      <upward>0 1 0</upward>
+      <link_name>base_link</link_name>
+    </plugin>
+    <plugin name="dart_tail_yaw_bottom" filename="libLiftDragPlugin.so">
+      <a0>0.0</a0>
+      <cla>1.2</cla>
+      <cda>0.02</cda>
+      <cma>0.0</cma>
+      <alpha_stall>0.8</alpha_stall>
+      <cla_stall>-0.6</cla_stall>
+      <cda_stall>0.4</cda_stall>
+      <cma_stall>0.0</cma_stall>
+      <cp>-0.15 0.0 -0.05</cp>
+      <area>0.0042</area>
+      <air_density>1.2041</air_density>
+      <forward>1 0 0</forward>
+      <upward>0 1 0</upward>
+      <link_name>base_link</link_name>
+    </plugin>
+  </gazebo>
+</robot>
