@@ -10,6 +10,15 @@
   <material name="tail_dark">
     <color rgba="0.04 0.08 0.14 1.0"/>
   </material>
+  <material name="sensor_black">
+    <color rgba="0.01 0.01 0.012 1.0"/>
+  </material>
+  <material name="sensor_green">
+    <color rgba="0.0 0.8 0.2 1.0"/>
+  </material>
+  <material name="sensor_orange">
+    <color rgba="0.95 0.35 0.05 1.0"/>
+  </material>
 
   <link name="base_link">
     <inertial>
@@ -110,7 +119,162 @@
         <box size="0.14 0.06 0.004"/>
       </geometry>
     </collision>
+
+    <!-- Nose camera marker. Gazebo camera optical axis points along dart +x. -->
+    <visual name="nose_camera_body">
+      <origin xyz="0.18 0.0 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.025 0.024 0.024"/>
+      </geometry>
+      <material name="sensor_black"/>
+    </visual>
+    <visual name="nose_camera_lens">
+      <origin xyz="0.196 0.0 0.0" rpy="0.0 1.5708 0.0"/>
+      <geometry>
+        <cylinder radius="0.009" length="0.004"/>
+      </geometry>
+      <material name="sensor_green"/>
+    </visual>
+
+    <!-- Body-mounted IMU and gyroscope markers. -->
+    <visual name="imu_marker">
+      <origin xyz="0.03 0.022 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.028 0.008 0.018"/>
+      </geometry>
+      <material name="sensor_green"/>
+    </visual>
+    <visual name="gyro_marker">
+      <origin xyz="0.03 -0.022 0.0" rpy="0.0 0.0 0.0"/>
+      <geometry>
+        <box size="0.028 0.008 0.018"/>
+      </geometry>
+      <material name="sensor_orange"/>
+    </visual>
   </link>
+
+  <gazebo reference="base_link">
+    <sensor name="dart_nose_camera" type="camera">
+      <pose>0.18 0.0 0.0 0.0 0.0 0.0</pose>
+      <always_on>true</always_on>
+      <update_rate>30</update_rate>
+      <visualize>true</visualize>
+      <camera>
+        <horizontal_fov>1.047</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.02</near>
+          <far>80.0</far>
+        </clip>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.004</stddev>
+        </noise>
+      </camera>
+      <plugin name="dart_nose_camera_controller" filename="libgazebo_ros_camera.so">
+        <ros>
+          <namespace>/dart_projectile</namespace>
+        </ros>
+        <camera_name>nose_camera</camera_name>
+        <frame_name>dart_nose_camera_frame</frame_name>
+      </plugin>
+    </sensor>
+
+    <sensor name="dart_body_imu" type="imu">
+      <pose>0.03 0.022 0.0 0.0 0.0 0.0</pose>
+      <always_on>true</always_on>
+      <update_rate>200</update_rate>
+      <imu>
+        <angular_velocity>
+          <x>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.001</stddev>
+            </noise>
+          </x>
+          <y>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.001</stddev>
+            </noise>
+          </y>
+          <z>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.001</stddev>
+            </noise>
+          </z>
+        </angular_velocity>
+        <linear_acceleration>
+          <x>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.03</stddev>
+            </noise>
+          </x>
+          <y>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.03</stddev>
+            </noise>
+          </y>
+          <z>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.03</stddev>
+            </noise>
+          </z>
+        </linear_acceleration>
+      </imu>
+      <plugin name="dart_body_imu_controller" filename="libgazebo_ros_imu_sensor.so">
+        <initial_orientation_as_reference>false</initial_orientation_as_reference>
+        <ros>
+          <namespace>/dart_projectile/imu</namespace>
+          <remapping>~/out:=data</remapping>
+        </ros>
+      </plugin>
+    </sensor>
+
+    <sensor name="dart_body_gyro" type="imu">
+      <pose>0.03 -0.022 0.0 0.0 0.0 0.0</pose>
+      <always_on>true</always_on>
+      <update_rate>200</update_rate>
+      <imu>
+        <angular_velocity>
+          <x>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.0005</stddev>
+            </noise>
+          </x>
+          <y>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.0005</stddev>
+            </noise>
+          </y>
+          <z>
+            <noise type="gaussian">
+              <mean>0.0</mean>
+              <stddev>0.0005</stddev>
+            </noise>
+          </z>
+        </angular_velocity>
+      </imu>
+      <plugin name="dart_body_gyro_controller" filename="libgazebo_ros_imu_sensor.so">
+        <initial_orientation_as_reference>false</initial_orientation_as_reference>
+        <ros>
+          <namespace>/dart_projectile/gyro</namespace>
+          <remapping>~/out:=data</remapping>
+        </ros>
+      </plugin>
+    </sensor>
+  </gazebo>
 
   <gazebo>
     <plugin name="dart_projectile_velocity_plugin" filename="libdart_projectile_velocity_plugin.so">
