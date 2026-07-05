@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -7,6 +8,7 @@
 #include <geometry_msgs/msg/point_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/image_encodings.hpp>
+#include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/float64.hpp>
@@ -45,12 +47,20 @@ public:
     yaw_pub_ = create_publisher<std_msgs::msg::Float64>(yaw_overload_topic_, 10);
     target_pub_ = create_publisher<geometry_msgs::msg::PointStamped>("~/target_pixel", 10);
     status_pub_ = create_publisher<std_msgs::msg::String>("~/status", 10);
+    vis_pub_ = create_publisher<sensor_msgs::msg::Image>(
+      get_parameter("visualization_topic").as_string(), 5);
 
     image_sub_ = create_subscription<sensor_msgs::msg::Image>(
       image_topic_,
       rclcpp::SensorDataQoS(),
       [this](sensor_msgs::msg::Image::ConstSharedPtr msg) {
         onImage(msg);
+      });
+    camera_info_sub_ = create_subscription<sensor_msgs::msg::CameraInfo>(
+      get_parameter("camera_info_topic").as_string(),
+      rclcpp::SensorDataQoS(),
+      [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr msg) {
+        onCameraInfo(msg);
       });
     imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
       imu_topic_,
@@ -78,6 +88,7 @@ private:
   {
     declare_parameter("enable", true);
     declare_parameter("image_topic", "/dart_projectile/nose_camera/image_raw");
+    declare_parameter("camera_info_topic", "/dart_projectile/nose_camera/camera_info");
     declare_parameter("imu_topic", "/dart_projectile/imu/data");
     declare_parameter("gyro_topic", "/dart_projectile/gyro/data");
     declare_parameter("pitch_overload_topic", "/dart_launcher/pitch_overload_g");
@@ -86,14 +97,10 @@ private:
     declare_parameter("use_image_size_from_msg", true);
     declare_parameter("max_dt_sec", 0.2);
     declare_parameter("status_period_sec", 0.5);
+    declare_parameter("visualization_topic", "~/detection_vis");
 
-    declare_parameter("image_width", 640);
-    declare_parameter("image_height", 480);
-    declare_parameter("fov_x_deg", 90.0);
-    declare_parameter("fov_y_deg", 73.74);
     declare_parameter("navigation_ratio", 3.0);
     declare_parameter("closing_velocity", 15.0);
-    declare_parameter("position_to_rate_gain", 0.0);
     declare_parameter("yaw_angle_control_gain", 0.0);
     declare_parameter("pitch_angle_control_gain", 0.0);
     declare_parameter("rate_filter_alpha", -1.0);
@@ -137,13 +144,7 @@ private:
     max_dt_sec_ = get_parameter("max_dt_sec").as_double();
     status_period_sec_ = get_parameter("status_period_sec").as_double();
 
-    image_width_ = get_parameter("image_width").as_int();
-    image_height_ = get_parameter("image_height").as_int();
-    fov_x_deg_ = get_parameter("fov_x_deg").as_double();
-    fov_y_deg_ = get_parameter("fov_y_deg").as_double();
     navigation_ratio_ = get_parameter("navigation_ratio").as_double();
-    closing_velocity_ = get_parameter("closing_velocity").as_double();
-    position_to_rate_gain_ = get_parameter("position_to_rate_gain").as_double();
     yaw_angle_control_gain_ = get_parameter("yaw_angle_control_gain").as_double();
     pitch_angle_control_gain_ = get_parameter("pitch_angle_control_gain").as_double();
     rate_filter_alpha_ = get_parameter("rate_filter_alpha").as_double();
@@ -184,14 +185,20 @@ private:
 
   void configureGuidance()
   {
+    // Use a nominal default K — will be overridden by CameraInfo at runtime.
+    const double default_fx = 500.0;
+    const double default_fy = 500.0;
+    const double default_cx = 320.0;
+    const double default_cy = 240.0;
+    double K[3][3] = {
+      {default_fx, 0.0, default_cx},
+      {0.0, default_fy, default_cy},
+      {0.0, 0.0, 1.0},
+    };
     guidance_.configure(
-      image_width_,
-      image_height_,
-      fov_x_deg_,
-      fov_y_deg_,
+      K,
       navigation_ratio_,
       closing_velocity_,
-      position_to_rate_gain_,
       yaw_angle_control_gain_,
       pitch_angle_control_gain_,
       max_overload_g_,
@@ -233,6 +240,15 @@ private:
     }
   }
 
+  void onCameraInfo(sensor_msgs::msg::CameraInfo::ConstSharedPtr msg)
+  {
+    camera_fx_ = msg->k[0];
+    camera_fy_ = msg->k[4];
+    camera_cx_ = msg->k[2];
+    camera_cy_ = msg->k[5];
+    has_camera_info_ = true;
+  }
+
   void onImage(sensor_msgs::msg::Image::ConstSharedPtr msg)
   {
     if (!enable_) {
@@ -250,10 +266,8 @@ private:
       return;
     }
 
-    if (use_image_size_from_msg_) {
-      guidance_.updateCameraModel(
-        static_cast<int>(msg->width),
-        static_cast<int>(msg->height));
+    if (use_image_size_from_msg_ && has_camera_info_) {
+      guidance_.setCameraMatrix(camera_fx_, camera_fy_, camera_cx_, camera_cy_);
     }
 
     const double dt = imageDt(msg);
@@ -265,6 +279,7 @@ private:
       }
       publishTargetPixel(msg, -1.0, -1.0, false);
       publishStatus(detection, guidance_.lostResult(), false);
+      publishVisualization(*msg, cv_ptr, detection);
       return;
     }
 
@@ -281,6 +296,7 @@ private:
     publishOverload(pitch_cmd_g, yaw_cmd_g);
     publishTargetPixel(msg, detection.x, detection.y, true);
     publishStatus(detection, result, true, pitch_cmd_g, yaw_cmd_g);
+      publishVisualization(*msg, cv_ptr, detection);
   }
 
   double imageDt(sensor_msgs::msg::Image::ConstSharedPtr msg)
@@ -367,6 +383,52 @@ private:
     RCLCPP_INFO(get_logger(), "%s", msg.data.c_str());
   }
 
+  void publishVisualization(
+    const sensor_msgs::msg::Image & raw_msg,
+    cv_bridge::CvImagePtr & cv_ptr,
+    const DetectionResult & detection)
+  {
+    if (vis_pub_->get_subscription_count() == 0) {
+      return;
+    }
+
+    auto & image = cv_ptr->image;
+    const int aim_x = image.cols / 2;
+    const int aim_y = image.rows / 2;
+
+    // --- RGB8 encoding: cv::Scalar order is (R, G, B) ---
+
+    // Aim point (image center): blue dot + cross
+    cv::circle(image, cv::Point(aim_x, aim_y), 4, cv::Scalar(0, 0, 255), -1);
+    cv::line(image, cv::Point(aim_x - 8, aim_y), cv::Point(aim_x + 8, aim_y),
+             cv::Scalar(0, 0, 255), 1);
+    cv::line(image, cv::Point(aim_x, aim_y - 8), cv::Point(aim_x, aim_y + 8),
+             cv::Scalar(0, 0, 255), 1);
+
+    if (detection.detected) {
+      const int tx = static_cast<int>(std::round(detection.x));
+      const int ty = static_cast<int>(std::round(detection.y));
+
+      // Target red bounding box
+      cv::rectangle(image, detection.bbox, cv::Scalar(255, 0, 0), 2);
+
+      // Target center green cross + dot
+      cv::line(image, cv::Point(tx - 8, ty), cv::Point(tx + 8, ty),
+               cv::Scalar(0, 255, 0), 2);
+      cv::line(image, cv::Point(tx, ty - 8), cv::Point(tx, ty + 8),
+               cv::Scalar(0, 255, 0), 2);
+      cv::circle(image, cv::Point(tx, ty), 3, cv::Scalar(0, 255, 0), -1);
+
+      // Yellow line: aim point -> target center
+      cv::line(image, cv::Point(aim_x, aim_y), cv::Point(tx, ty),
+               cv::Scalar(255, 255, 0), 1);
+    }
+
+    auto vis_msg = cv_ptr->toImageMsg();
+    vis_msg->header = raw_msg.header;
+    vis_pub_->publish(*vis_msg);
+  }
+
   bool enable_{true};
   bool publish_zero_on_lost_{true};
   bool use_image_size_from_msg_{true};
@@ -378,13 +440,8 @@ private:
   std::string pitch_overload_topic_;
   std::string yaw_overload_topic_;
 
-  int image_width_{640};
-  int image_height_{480};
-  double fov_x_deg_{90.0};
-  double fov_y_deg_{73.74};
   double navigation_ratio_{3.0};
   double closing_velocity_{15.0};
-  double position_to_rate_gain_{0.0};
   double yaw_angle_control_gain_{0.0};
   double pitch_angle_control_gain_{0.0};
   double rate_filter_alpha_{-1.0};
@@ -424,13 +481,21 @@ private:
   bool has_last_status_time_{false};
   rclcpp::Time last_status_time_;
 
+  double camera_fx_{0.0};
+  double camera_fy_{0.0};
+  double camera_cx_{0.0};
+  double camera_cy_{0.0};
+  bool has_camera_info_{false};
+
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr image_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr camera_info_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr gyro_sub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr pitch_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr yaw_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr target_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr vis_pub_;
 };
 
 }  // namespace dart_guidance_cpp

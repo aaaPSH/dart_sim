@@ -102,7 +102,6 @@ struct GuidanceDebugState
   // Guidance parameters
   double navigation_ratio{3.0};
   double closing_velocity{15.0};
-  double position_to_rate_gain{0.0};
   double yaw_angle_control_gain{0.0};
   double pitch_angle_control_gain{0.0};
   double max_overload_g{6.0};
@@ -151,7 +150,6 @@ public:
     double camera_matrix[3][3],
     double navigation_ratio,
     double closing_velocity,
-    double position_to_rate_gain,
     double yaw_angle_control_gain,
     double pitch_angle_control_gain,
     double max_overload_g,
@@ -172,7 +170,6 @@ public:
     cy_ = camera_matrix[1][2];
     navigation_ratio_ = navigation_ratio;
     closing_velocity_ = closing_velocity;
-    position_to_rate_gain_ = position_to_rate_gain;
     yaw_angle_control_gain_ = yaw_angle_control_gain;
     pitch_angle_control_gain_ = pitch_angle_control_gain;
     max_overload_g_ = max_overload_g;
@@ -201,7 +198,18 @@ public:
       kalman_process_rate_variance,
       kalman_measurement_angle_variance,
       kalman_measurement_rate_variance);
-    updateCameraModel(image_width, image_height);
+  }
+
+  /// @brief Set camera intrinsic matrix directly from CameraInfo.
+  ///
+  /// Called by the node whenever a new CameraInfo message arrives,
+  /// overriding the matrix that was passed to configure().
+  void setCameraMatrix(double fx, double fy, double cx, double cy)
+  {
+    fx_ = fx;
+    fy_ = fy;
+    cx_ = cx;
+    cy_ = cy;
   }
 
   void reset()
@@ -259,7 +267,6 @@ public:
     s.cy = cy_;
     s.navigation_ratio = navigation_ratio_;
     s.closing_velocity = closing_velocity_;
-    s.position_to_rate_gain = position_to_rate_gain_;
     s.yaw_angle_control_gain = yaw_angle_control_gain_;
     s.pitch_angle_control_gain = pitch_angle_control_gain_;
     s.max_overload_g = max_overload_g_;
@@ -449,7 +456,6 @@ private:
   double cy_{0.0};
   double navigation_ratio_{3.0};
   double closing_velocity_{15.0};
-  double position_to_rate_gain_{0.0};
   double yaw_angle_control_gain_{0.0};
   double pitch_angle_control_gain_{0.0};
   double max_overload_g_{6.0};
