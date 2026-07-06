@@ -1,0 +1,82 @@
+# =============================================================================
+# 制导节点 — ROS 2 参数配置文件
+#
+# 引用自: guidance.launch.py
+# 用法:
+#   ros2 launch dart_guidance_cpp guidance.launch.py params:=/path/to/custom.yaml
+# =============================================================================
+
+dart_guidance:
+  ros__parameters:
+
+    # ---- 话题映射 ----
+    image_topic: "/dart_projectile/nose_camera/image_raw"
+    camera_info_topic: "/dart_projectile/nose_camera/camera_info"
+    imu_topic: "/dart_projectile/imu/data"
+    gyro_topic: "/dart_projectile/gyro/data"
+    pitch_overload_topic: "/dart_launcher/pitch_overload_g"
+    yaw_overload_topic: "/dart_launcher/yaw_overload_g"
+
+    # ---- 帧处理 ----
+    publish_zero_on_lost: true
+    use_image_size_from_msg: true
+    max_dt_sec: 0.2
+    status_period_sec: 0.5
+
+    # ---- 比例导引律 ----
+    # legacy fallback: 若没有配置轴向参数，则使用这组共用值
+    navigation_ratio: 3.0          # N — 默认导航比
+    closing_velocity: 15.0         # Vc — 默认接近速度 [m/s]
+    max_overload_g: 0.5            # 默认最大过载限制 [g]
+
+    # yaw / pitch 轴向独立制导律参数
+    yaw_navigation_ratio: 3.0
+    pitch_navigation_ratio: 0.0
+    yaw_closing_velocity: 15.0
+    pitch_closing_velocity: 5.0
+    yaw_angle_control_gain: 2.0
+    pitch_angle_control_gain: 0.0
+    yaw_max_overload_g: 3.0
+    pitch_max_overload_g: 3.0
+    yaw_output_sign: -1.0          # 偏航过载输出符号
+    pitch_output_sign: 1.0         # 俯仰过载输出符号
+    pitch_gravity_compensation_enabled: false
+    pitch_gravity_compensation_g: 0.5        # 水平飞行时补偿 1g
+    pitch_gravity_compensation_sign: 1.0     # 正值对应插件 pitch 相对 Z 正方向
+    pitch_gravity_compensation_use_imu_pitch: true  # 按 cos(pitch) 投影到 pitch 轴
+
+    # ---- 滚转补偿 ----
+    roll_compensation: true
+    roll_sign: -1.0
+    convert_ros_gyro_to_guidance_body: true
+
+    # ---- 卡尔曼滤波（2 状态: 角度 + 角速率） ----
+    use_kalman_filter: false
+    # 初始不确定性
+    kalman_angle_variance: 0.05            # P_00 初值 [rad²]
+    kalman_rate_variance: 1.0              # P_11 初值 [(rad/s)²]
+    # 过程噪声（匀速模型）
+    kalman_process_angle_variance: 0.0001  # Q_00 [rad²]
+    kalman_process_rate_variance: 0.02     # Q_11 [(rad/s)²]
+    # 量测噪声（直接观测, H = I）
+    kalman_measurement_angle_variance: 0.0025   # R_00 [rad²]
+    kalman_measurement_rate_variance: 10.0      # R_11 [(rad/s)²]
+
+    # ---- 指数滤波备选（仅 KF 关闭时使用） ----
+    rate_filter_alpha: 0.0
+
+    # ---- 绿色信标检测器（HSV 阈值 + 轮廓分析） ----
+    green_h_low: 45
+    green_s_low: 80
+    green_v_low: 120
+    green_h_high: 85
+    green_s_high: 255
+    green_v_high: 255
+    detector_min_area: 3.0
+    detector_min_circularity: 0.2
+    detector_max_aspect_ratio_diff: 0.8
+    detector_fallback_min_area: 1.0
+    detector_median_kernel: 1
+
+    # ---- 可视化 ----
+    visualization_topic: "~/detection_vis"

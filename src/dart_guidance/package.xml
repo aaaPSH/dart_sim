@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>dart_guidance_cpp</name>
+  <name>dart_guidance</name>
   <version>0.0.1</version>
   <description>C++ green-light detector and proportional guidance node for dart simulation.</description>
   <maintainer email="user@example.com">user</maintainer>

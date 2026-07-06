@@ -23,14 +23,19 @@
   <link name="base_link">
     <inertial>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 0.0 0.0"/>
-      <mass value="0.05"/>
+      <!--
+        2025 technical report, table 1, four-servo dart:
+        mass = 365 g; principal inertias = 301.795 / 1886.531 / 1897.126 kg*mm^2.
+        The CAD longitudinal axis is mapped to this URDF's +x dart axis.
+      -->
+      <mass value="0.365"/>
       <inertia
-        ixx="0.00004"
+        ixx="0.000301795"
         ixy="0.0"
         ixz="0.0"
-        iyy="0.00034"
+        iyy="0.001886531"
         iyz="0.0"
-        izz="0.00034"/>
+        izz="0.001897126"/>
     </inertial>
 
     <!-- Middle square dart body: 240 mm long, 40 mm square section. -->
@@ -162,8 +167,8 @@
       <camera>
         <horizontal_fov>1.5708</horizontal_fov>
         <image>
-          <width>640</width>
-          <height>480</height>
+          <width>320</width>
+          <height>240</height>
           <format>R8G8B8</format>
         </image>
         <clip>
@@ -287,7 +292,7 @@
       <angular_damping>4.0</angular_damping>
       <pitch_overload_topic>/dart_launcher/pitch_overload_g</pitch_overload_topic>
       <yaw_overload_topic>/dart_launcher/yaw_overload_g</yaw_overload_topic>
-      <overload_mass_kg>0.05</overload_mass_kg>
+      <overload_mass_kg>0.365</overload_mass_kg>
       <max_overload_g>10.0</max_overload_g>
       <overload_command_timeout_sec>0.25</overload_command_timeout_sec>
     </plugin>
@@ -295,19 +300,23 @@
     <!--
       Gazebo Classic aerodynamic stabilization. The custom plugin above only
       injects launch velocity; these LiftDragPlugin instances apply tail
-      aerodynamic forces and moments during flight.
+      aerodynamic forces and moments during flight. Coefficients below are
+      mapped from the report's XDM CFD figure 24:
+      Sref = 3209.625e-6 m^2, Lref = 42.795e-3 m, cx ~= 0.8 at 0 deg,
+      cy slope ~= 8.7/rad from -10 to +10 deg, no stall observed at 15 deg.
+      The whole-body reference area is distributed across the four fins.
     -->
     <plugin name="dart_tail_pitch_left" filename="libLiftDragPlugin.so">
       <a0>0.0</a0>
-      <cla>1.2</cla>
-      <cda>0.02</cda>
+      <cla>8.7</cla>
+      <cda>0.8</cda>
       <cma>0.0</cma>
-      <alpha_stall>0.8</alpha_stall>
-      <cla_stall>-0.6</cla_stall>
-      <cda_stall>0.4</cda_stall>
+      <alpha_stall>0.3491</alpha_stall>
+      <cla_stall>-1.0</cla_stall>
+      <cda_stall>1.3</cda_stall>
       <cma_stall>0.0</cma_stall>
       <cp>-0.15 0.05 0.0</cp>
-      <area>0.0042</area>
+      <area>0.00080240625</area>
       <air_density>1.2041</air_density>
       <forward>1 0 0</forward>
       <upward>0 0 1</upward>
@@ -315,15 +324,15 @@
     </plugin>
     <plugin name="dart_tail_pitch_right" filename="libLiftDragPlugin.so">
       <a0>0.0</a0>
-      <cla>1.2</cla>
-      <cda>0.02</cda>
+      <cla>8.7</cla>
+      <cda>0.8</cda>
       <cma>0.0</cma>
-      <alpha_stall>0.8</alpha_stall>
-      <cla_stall>-0.6</cla_stall>
-      <cda_stall>0.4</cda_stall>
+      <alpha_stall>0.3491</alpha_stall>
+      <cla_stall>-1.0</cla_stall>
+      <cda_stall>1.3</cda_stall>
       <cma_stall>0.0</cma_stall>
       <cp>-0.15 -0.05 0.0</cp>
-      <area>0.0042</area>
+      <area>0.00080240625</area>
       <air_density>1.2041</air_density>
       <forward>1 0 0</forward>
       <upward>0 0 1</upward>
@@ -331,15 +340,15 @@
     </plugin>
     <plugin name="dart_tail_yaw_top" filename="libLiftDragPlugin.so">
       <a0>0.0</a0>
-      <cla>1.2</cla>
-      <cda>0.02</cda>
+      <cla>8.7</cla>
+      <cda>0.8</cda>
       <cma>0.0</cma>
-      <alpha_stall>0.8</alpha_stall>
-      <cla_stall>-0.6</cla_stall>
-      <cda_stall>0.4</cda_stall>
+      <alpha_stall>0.3491</alpha_stall>
+      <cla_stall>-1.0</cla_stall>
+      <cda_stall>1.3</cda_stall>
       <cma_stall>0.0</cma_stall>
       <cp>-0.15 0.0 0.05</cp>
-      <area>0.0042</area>
+      <area>0.00080240625</area>
       <air_density>1.2041</air_density>
       <forward>1 0 0</forward>
       <upward>0 1 0</upward>
@@ -347,15 +356,15 @@
     </plugin>
     <plugin name="dart_tail_yaw_bottom" filename="libLiftDragPlugin.so">
       <a0>0.0</a0>
-      <cla>1.2</cla>
-      <cda>0.02</cda>
+      <cla>8.7</cla>
+      <cda>0.8</cda>
       <cma>0.0</cma>
-      <alpha_stall>0.8</alpha_stall>
-      <cla_stall>-0.6</cla_stall>
-      <cda_stall>0.4</cda_stall>
+      <alpha_stall>0.3491</alpha_stall>
+      <cla_stall>-1.0</cla_stall>
+      <cda_stall>1.3</cda_stall>
       <cma_stall>0.0</cma_stall>
       <cp>-0.15 0.0 -0.05</cp>
-      <area>0.0042</area>
+      <area>0.00080240625</area>
       <air_density>1.2041</air_density>
       <forward>1 0 0</forward>
       <upward>0 1 0</upward>

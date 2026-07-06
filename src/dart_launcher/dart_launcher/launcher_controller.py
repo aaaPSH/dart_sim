@@ -10,6 +10,7 @@ from ament_index_python.packages import get_package_share_directory
 from gazebo_msgs.msg import EntityState
 from gazebo_msgs.srv import DeleteEntity, SetEntityState, SpawnEntity
 from geometry_msgs.msg import Pose, Twist
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -178,6 +179,7 @@ class DartLauncherController(Node):
         self.guidance_light_start_pose: Optional[Pose] = None
         self.guidance_light_target_pose: Optional[Pose] = None
         self.guidance_light_warned_unavailable = False
+        self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
 
         self.joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self.status_pub = self.create_publisher(String, "~/status", 10)
@@ -257,7 +259,7 @@ class DartLauncherController(Node):
             self.load_dart(clear_pending_fire=False)
 
     def _on_load(self, _: Empty) -> None:
-        self.load_dart()
+        self.load_dart(clear_pending_fire=self.pending_fire_speed is None)
 
     def _on_fire(self, msg: Float64) -> None:
         speed = max(0.0, float(msg.data))
@@ -274,11 +276,17 @@ class DartLauncherController(Node):
         if self.loading_in_progress:
             self.pending_fire_speed = speed
             self._publish_status("fire queued: dart is still loading")
+            self.get_logger().info(
+                f"Fire queued at {speed:.2f} m/s: dart is still loading."
+            )
             return
 
         if not self.dart_spawned:
             self.pending_fire_speed = speed
             self.load_dart(clear_pending_fire=False)
+            self.get_logger().info(
+                f"Fire queued at {speed:.2f} m/s: spawning dart first."
+            )
             return
 
         self._fire_loaded_dart(speed)
@@ -384,7 +392,9 @@ class DartLauncherController(Node):
             self._fire_loaded_dart(speed_mps)
 
         self.post_spawn_fire_timer = self.create_timer(
-            max(0.001, self.post_spawn_fire_delay_sec), fire_once
+            max(0.001, self.post_spawn_fire_delay_sec),
+            fire_once,
+            clock=self.steady_clock,
         )
 
     def _fire_loaded_dart(self, speed_mps: float) -> None:
@@ -416,6 +426,7 @@ class DartLauncherController(Node):
             )
         )
 
+        self._set_dart_launch_state(launch_pose, twist)
         self._start_launch_twist_burst(twist)
         self._unpause_physics()
         self._start_guidance_light_motion(launch_pose)
@@ -424,6 +435,39 @@ class DartLauncherController(Node):
             f"pitch={math.degrees(self.pitch_rad):.2f} deg, "
             f"yaw={math.degrees(self.yaw_rad):.2f} deg"
         )
+
+    def _set_dart_launch_state(self, pose: Pose, twist: Twist) -> bool:
+        if not self._wait_for_client(self.set_state_client, "set_entity_state"):
+            self.get_logger().warning(
+                "Could not call /set_entity_state for dart launch; "
+                "falling back to /launch_twist only."
+            )
+            return False
+
+        state = EntityState()
+        state.name = self.dart_model_name
+        state.pose = pose
+        state.twist = twist
+        state.reference_frame = "world"
+
+        req = SetEntityState.Request()
+        req.state = state
+        future = self.set_state_client.call_async(req)
+        future.add_done_callback(self._on_dart_launch_state_set_complete)
+        return True
+
+    def _on_dart_launch_state_set_complete(self, future) -> None:
+        try:
+            result = future.result()
+        except Exception as exc:
+            self.get_logger().warning(f"SetEntityState for dart launch failed: {exc}")
+            return
+
+        if not result.success:
+            self.get_logger().warning("SetEntityState for dart launch returned false.")
+            return
+
+        self.get_logger().info("SetEntityState applied dart launch pose and velocity.")
 
     def _start_launch_twist_burst(self, twist: Twist) -> None:
         if self.launch_command_timer is not None:
@@ -438,6 +482,7 @@ class DartLauncherController(Node):
             self.launch_command_timer = self.create_timer(
                 self.launch_command_repeat_period_sec,
                 self._publish_next_launch_twist,
+                clock=self.steady_clock,
             )
 
     def _publish_next_launch_twist(self) -> None:

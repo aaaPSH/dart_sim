@@ -1,0 +1,56 @@
+# =============================================================================
+# 发射控制节点 — ROS 2 参数配置文件
+#
+# 引用自: gazebo_launcher.launch.py
+# =============================================================================
+
+dart_launcher:
+  ros__parameters:
+
+    # Gazebo 集成
+    use_gazebo: true
+    dart_model_name: "dart_projectile"
+    dart_link_name: "base_link"
+    dart_urdf_package: "dart_description"
+    dart_urdf_path: "urdf/square_dart_cross_tail.urdf"
+
+    # 导引信标目标几何
+    guidance_light_enabled: true
+    guidance_light_model_name: "green_guidance_light"
+    guidance_light_follow_launch_yaw: false
+    guidance_light_right_bearing_deg: 7.8
+    guidance_light_distance_m: 24.6
+    guidance_light_random_lateral_m: 0.28
+    guidance_light_move_duration_sec: 0.60
+    guidance_light_update_rate_hz: 60.0
+
+    # 发射架关节限制与初始姿态
+    initial_pitch_deg: 0.0
+    initial_yaw_deg: 0.0
+    pitch_min_deg: -5.0
+    pitch_max_deg: 75.0
+    yaw_min_deg: -180.0
+    yaw_max_deg: 180.0
+    joint_state_rate_hz: 30.0
+
+    # 发射架在世界坐标系中的位置
+    launcher_origin_x: 0.0
+    launcher_origin_y: 0.0
+    launcher_origin_z: 0.0
+    pitch_joint_origin_x: 0.0
+    pitch_joint_origin_y: 0.0
+    pitch_joint_origin_z: 0.34
+    dart_spawn_x: 0.28
+    dart_spawn_y: 0.0
+    dart_spawn_z: 0.055
+
+    # 发射命令 / 点火行为
+    launch_twist_topic: "/dart_projectile/launch_twist"
+    launch_command_repeat_count: 5
+    launch_command_repeat_period_sec: 0.05
+    post_spawn_fire_delay_sec: 0.50
+
+    # 实体管理
+    cleanup_stale_launcher_entity: true
+    stale_launcher_entity_name: "dart_launcher"
+    service_wait_timeout_sec: 5.0

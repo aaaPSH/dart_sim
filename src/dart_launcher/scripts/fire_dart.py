@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI tool to set yaw/pitch, reset dart position, and fire with a given speed.
+"""CLI tool to set yaw/pitch and fire with a given speed.
 
 Examples:
   # Fire with yaw=5 deg, pitch=30 deg, speed=25 m/s
@@ -28,9 +28,7 @@ from std_msgs.msg import Empty, Float64
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Adjust dart launcher yaw/pitch, load dart, and fire."
-    )
+    parser = argparse.ArgumentParser(description="Adjust dart launcher yaw/pitch and fire.")
     parser.add_argument(
         "--yaw", type=float, default=None,
         help="Yaw angle in degrees (range: -180 to 180).",
@@ -46,6 +44,14 @@ def main():
     parser.add_argument(
         "--load-only", action="store_true",
         help="Only adjust angles and reload the dart without firing.",
+    )
+    parser.add_argument(
+        "--reload-before-fire",
+        action="store_true",
+        help=(
+            "Explicitly reload before firing. Normally this is not needed because "
+            "the launcher_controller loads automatically when /fire is received."
+        ),
     )
     parser.add_argument(
         "--delay", type=float, default=0.3,
@@ -119,19 +125,23 @@ def main():
         node.get_logger().info(f"Set pitch to {args.pitch:.2f} deg")
         time.sleep(delay)
 
-    # Step 3: Load (respawn) the dart at the current angles
-    load_pub.publish(Empty())
-    node.get_logger().info("Load command sent (respawn dart at current angles)")
-    time.sleep(delay)
+    # Step 3: Load only, or fire. For normal firing we do not publish /load
+    # first: the controller handles "load then fire" atomically when /fire is
+    # received, avoiding cross-topic ordering races between /load and /fire.
+    if args.load_only:
+        load_pub.publish(Empty())
+        node.get_logger().info("Load-only mode: dart reload command sent.")
+        time.sleep(delay)
+    else:
+        if args.reload_before_fire:
+            load_pub.publish(Empty())
+            node.get_logger().info("Reload command sent before firing")
+            time.sleep(delay)
 
-    # Step 4: Fire (unless --load-only)
-    if not args.load_only and args.speed is not None:
         msg = Float64()
         msg.data = args.speed
         fire_pub.publish(msg)
         node.get_logger().info(f"Fire command sent at {args.speed:.2f} m/s")
-    elif args.load_only:
-        node.get_logger().info("Load-only mode: dart reloaded, not fired.")
 
     # Let ROS spin briefly to ensure messages are delivered
     rclpy.spin_once(node, timeout_sec=0.2)
