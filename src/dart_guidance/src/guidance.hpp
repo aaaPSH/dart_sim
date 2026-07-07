@@ -334,9 +334,11 @@ public:
     }
 
     const double yaw_angle_gain = yaw_angle_control_gain_;
-    const double pitch_angle_gain = pitch_angle_control_gain_;
     const double yaw_command_rate = yaw_dot + yaw_angle_gain * yaw_angle;
+    const double pitch_angle_gain = pitch_angle_control_gain_;
     const double pitch_command_rate =
+        // pitch_dot;
+        // pitch_angle_gain * pitch_angle;
         pitch_dot + pitch_angle_gain * pitch_angle;
     const double yaw_overload_g = yaw_navigation_ratio_ *
                                   yaw_closing_velocity_ * yaw_command_rate /

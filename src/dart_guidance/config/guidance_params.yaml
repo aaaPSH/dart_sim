@@ -16,6 +16,8 @@ dart_guidance:
     gyro_topic: "/dart_projectile/gyro/data"
     pitch_overload_topic: "/dart_launcher/pitch_overload_g"
     yaw_overload_topic: "/dart_launcher/yaw_overload_g"
+    pitch_los_rate_topic: "/dart_launcher/pitch_los_rate_rad_s"
+    yaw_los_rate_topic: "/dart_launcher/yaw_los_rate_rad_s"
 
     # ---- 帧处理 ----
     publish_zero_on_lost: true
@@ -31,17 +33,17 @@ dart_guidance:
 
     # yaw / pitch 轴向独立制导律参数
     yaw_navigation_ratio: 3.0
-    pitch_navigation_ratio: 0.0
-    yaw_closing_velocity: 15.0
-    pitch_closing_velocity: 5.0
-    yaw_angle_control_gain: 2.0
+    pitch_navigation_ratio: 3.0
+    yaw_closing_velocity: 13.0
+    pitch_closing_velocity: 13.0
+    yaw_angle_control_gain: 0.0
     pitch_angle_control_gain: 0.0
-    yaw_max_overload_g: 3.0
-    pitch_max_overload_g: 3.0
+    yaw_max_overload_g: 0.7
+    pitch_max_overload_g: 0.7
     yaw_output_sign: -1.0          # 偏航过载输出符号
     pitch_output_sign: 1.0         # 俯仰过载输出符号
     pitch_gravity_compensation_enabled: false
-    pitch_gravity_compensation_g: 0.5        # 水平飞行时补偿 1g
+    pitch_gravity_compensation_g: 1.0       # 水平飞行时补偿 1g
     pitch_gravity_compensation_sign: 1.0     # 正值对应插件 pitch 相对 Z 正方向
     pitch_gravity_compensation_use_imu_pitch: true  # 按 cos(pitch) 投影到 pitch 轴
 
@@ -51,7 +53,7 @@ dart_guidance:
     convert_ros_gyro_to_guidance_body: true
 
     # ---- 卡尔曼滤波（2 状态: 角度 + 角速率） ----
-    use_kalman_filter: false
+    use_kalman_filter: true
     # 初始不确定性
     kalman_angle_variance: 0.05            # P_00 初值 [rad²]
     kalman_rate_variance: 1.0              # P_11 初值 [(rad/s)²]
@@ -60,10 +62,10 @@ dart_guidance:
     kalman_process_rate_variance: 0.02     # Q_11 [(rad/s)²]
     # 量测噪声（直接观测, H = I）
     kalman_measurement_angle_variance: 0.0025   # R_00 [rad²]
-    kalman_measurement_rate_variance: 10.0      # R_11 [(rad/s)²]
+    kalman_measurement_rate_variance: 0.1   # R_11 [(rad/s)²]
 
     # ---- 指数滤波备选（仅 KF 关闭时使用） ----
-    rate_filter_alpha: 0.0
+    rate_filter_alpha: -1.0
 
     # ---- 绿色信标检测器（HSV 阈值 + 轮廓分析） ----
     green_h_low: 45

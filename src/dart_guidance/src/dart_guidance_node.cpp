@@ -37,6 +37,10 @@ public:
         create_publisher<std_msgs::msg::Float64>(pitch_overload_topic_, 10);
     yaw_pub_ =
         create_publisher<std_msgs::msg::Float64>(yaw_overload_topic_, 10);
+    pitch_los_rate_pub_ =
+        create_publisher<std_msgs::msg::Float64>(pitch_los_rate_topic_, 10);
+    yaw_los_rate_pub_ =
+        create_publisher<std_msgs::msg::Float64>(yaw_los_rate_topic_, 10);
     target_pub_ = create_publisher<geometry_msgs::msg::PointStamped>(
         "~/target_pixel", 10);
     status_pub_ = create_publisher<std_msgs::msg::String>("~/status", 10);
@@ -80,6 +84,10 @@ private:
     declare_parameter("pitch_overload_topic",
                       "/dart_launcher/pitch_overload_g");
     declare_parameter("yaw_overload_topic", "/dart_launcher/yaw_overload_g");
+    declare_parameter("pitch_los_rate_topic",
+                      "/dart_launcher/pitch_los_rate_rad_s");
+    declare_parameter("yaw_los_rate_topic",
+                      "/dart_launcher/yaw_los_rate_rad_s");
     declare_parameter("publish_zero_on_lost", true);
     declare_parameter("use_image_size_from_msg", true);
     declare_parameter("max_dt_sec", 0.2);
@@ -141,6 +149,8 @@ private:
     gyro_topic_ = get_parameter("gyro_topic").as_string();
     pitch_overload_topic_ = get_parameter("pitch_overload_topic").as_string();
     yaw_overload_topic_ = get_parameter("yaw_overload_topic").as_string();
+    pitch_los_rate_topic_ = get_parameter("pitch_los_rate_topic").as_string();
+    yaw_los_rate_topic_ = get_parameter("yaw_los_rate_topic").as_string();
     publish_zero_on_lost_ = get_parameter("publish_zero_on_lost").as_bool();
     use_image_size_from_msg_ =
         get_parameter("use_image_size_from_msg").as_bool();
@@ -219,11 +229,18 @@ private:
   }
 
   void configureGuidance() {
-    // Use a nominal default K — will be overridden by CameraInfo at runtime.
-    const double default_fx = 500.0;
-    const double default_fy = 500.0;
-    const double default_cx = 320.0;
-    const double default_cy = 240.0;
+    // K230 GC2093 standard lens fallback. CameraInfo overrides this at runtime.
+    const double default_width = 320.0;
+    const double default_height = 183.0;
+    const double deg_to_rad = 3.14159265358979323846 / 180.0;
+    const double default_horizontal_fov_rad = 65.0 * deg_to_rad;
+    const double default_vertical_fov_rad = 40.0 * deg_to_rad;
+    const double default_fx =
+        default_width / (2.0 * std::tan(default_horizontal_fov_rad / 2.0));
+    const double default_fy =
+        default_height / (2.0 * std::tan(default_vertical_fov_rad / 2.0));
+    const double default_cx = default_width / 2.0;
+    const double default_cy = default_height / 2.0;
     double K[3][3] = {
         {default_fx, 0.0, default_cx},
         {0.0, default_fy, default_cy},
@@ -302,6 +319,7 @@ private:
       }
       publishTargetPixel(msg, -1.0, -1.0, false);
       publishStatus(detection, guidance_.lostResult(), false);
+      publishLosRate(0.0, 0.0);
       publishVisualization(*msg, cv_ptr, detection);
       return;
     }
@@ -315,6 +333,7 @@ private:
         pitch_output_sign_ * result.pitch_overload_g + pitch_gravity_comp_g;
     const double yaw_cmd_g = yaw_output_sign_ * result.yaw_overload_g;
     publishOverload(pitch_cmd_g, yaw_cmd_g);
+    publishLosRate(result.pitch_los_rate_rad_s, result.yaw_los_rate_rad_s);
     publishTargetPixel(msg, detection.x, detection.y, true);
     publishStatus(detection, result, true, pitch_cmd_g, yaw_cmd_g,
                   pitch_gravity_comp_g);
@@ -367,6 +386,15 @@ private:
   }
 
   void publishZeroOverload() { publishOverload(0.0, 0.0); }
+
+  void publishLosRate(double pitch_rate_rad_s, double yaw_rate_rad_s) {
+    std_msgs::msg::Float64 pitch_msg;
+    std_msgs::msg::Float64 yaw_msg;
+    pitch_msg.data = pitch_rate_rad_s;
+    yaw_msg.data = yaw_rate_rad_s;
+    pitch_los_rate_pub_->publish(pitch_msg);
+    yaw_los_rate_pub_->publish(yaw_msg);
+  }
 
   void publishTargetPixel(sensor_msgs::msg::Image::ConstSharedPtr image_msg,
                           double x, double y, bool detected) {
@@ -462,6 +490,8 @@ private:
   std::string gyro_topic_;
   std::string pitch_overload_topic_;
   std::string yaw_overload_topic_;
+  std::string pitch_los_rate_topic_;
+  std::string yaw_los_rate_topic_;
 
   double yaw_navigation_ratio_{3.0};
   double pitch_navigation_ratio_{3.0};
@@ -526,6 +556,8 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr gyro_sub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr pitch_pub_;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr yaw_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr pitch_los_rate_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr yaw_los_rate_pub_;
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr target_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
   rclcpp::Publisher<sensor_msgs::msg::Image>::SharedPtr vis_pub_;
