@@ -65,12 +65,9 @@ public:
     publishZeroOverload();
     RCLCPP_INFO(get_logger(),
                 "Dart C++ guidance ready. image=[%s], outputs=[%s, %s], "
-                "yaw_output_sign=%.1f, pitch_gravity_comp=%.2f g.",
+                "yaw_output_sign=%.1f, pitch_control=ZEM.",
                 image_topic_.c_str(), pitch_overload_topic_.c_str(),
-                yaw_overload_topic_.c_str(), yaw_output_sign_,
-                pitch_gravity_compensation_enabled_
-                    ? pitch_gravity_compensation_g_
-                    : 0.0);
+                yaw_overload_topic_.c_str(), yaw_output_sign_);
   }
 
 private:
@@ -97,15 +94,17 @@ private:
     declare_parameter("navigation_ratio", 3.0);
     declare_parameter("yaw_navigation_ratio",
                       std::numeric_limits<double>::quiet_NaN());
-    declare_parameter("pitch_navigation_ratio",
-                      std::numeric_limits<double>::quiet_NaN());
     declare_parameter("closing_velocity", 15.0);
     declare_parameter("yaw_closing_velocity",
                       std::numeric_limits<double>::quiet_NaN());
     declare_parameter("pitch_closing_velocity",
                       std::numeric_limits<double>::quiet_NaN());
     declare_parameter("yaw_angle_control_gain", 0.0);
-    declare_parameter("pitch_angle_control_gain", 0.0);
+    declare_parameter("pitch_zem_gain", 1.0);
+    declare_parameter("pitch_time_to_go_sec", 1.0);
+    declare_parameter("pitch_predicted_range_m", 0.0);
+    declare_parameter("pitch_relative_vertical_velocity_mps", 0.0);
+    declare_parameter("pitch_zem_include_gravity", true);
     declare_parameter("rate_filter_alpha", -1.0);
     declare_parameter("use_kalman_filter", true);
     declare_parameter("kalman_angle_variance", 0.05);
@@ -126,10 +125,6 @@ private:
     declare_parameter("convert_ros_gyro_to_guidance_body", true);
     declare_parameter("yaw_output_sign", -1.0);
     declare_parameter("pitch_output_sign", 1.0);
-    declare_parameter("pitch_gravity_compensation_enabled", true);
-    declare_parameter("pitch_gravity_compensation_g", 1.0);
-    declare_parameter("pitch_gravity_compensation_sign", 1.0);
-    declare_parameter("pitch_gravity_compensation_use_imu_pitch", true);
 
     declare_parameter("green_h_low", 45);
     declare_parameter("green_s_low", 80);
@@ -163,8 +158,6 @@ private:
         get_parameter("navigation_ratio").as_double();
     yaw_navigation_ratio_ =
         axisParameterOrDefault("yaw_navigation_ratio", navigation_ratio);
-    pitch_navigation_ratio_ =
-        axisParameterOrDefault("pitch_navigation_ratio", navigation_ratio);
     const double closing_velocity =
         get_parameter("closing_velocity").as_double();
     yaw_closing_velocity_ =
@@ -173,8 +166,14 @@ private:
         axisParameterOrDefault("pitch_closing_velocity", closing_velocity);
     yaw_angle_control_gain_ =
         get_parameter("yaw_angle_control_gain").as_double();
-    pitch_angle_control_gain_ =
-        get_parameter("pitch_angle_control_gain").as_double();
+    pitch_zem_gain_ = get_parameter("pitch_zem_gain").as_double();
+    pitch_time_to_go_sec_ = get_parameter("pitch_time_to_go_sec").as_double();
+    pitch_predicted_range_m_ =
+        get_parameter("pitch_predicted_range_m").as_double();
+    pitch_relative_vertical_velocity_mps_ =
+        get_parameter("pitch_relative_vertical_velocity_mps").as_double();
+    pitch_zem_include_gravity_ =
+        get_parameter("pitch_zem_include_gravity").as_bool();
     rate_filter_alpha_ = get_parameter("rate_filter_alpha").as_double();
     use_kalman_filter_ = get_parameter("use_kalman_filter").as_bool();
     kalman_parameters_.angle_variance =
@@ -204,14 +203,6 @@ private:
         get_parameter("convert_ros_gyro_to_guidance_body").as_bool();
     yaw_output_sign_ = get_parameter("yaw_output_sign").as_double();
     pitch_output_sign_ = get_parameter("pitch_output_sign").as_double();
-    pitch_gravity_compensation_enabled_ =
-        get_parameter("pitch_gravity_compensation_enabled").as_bool();
-    pitch_gravity_compensation_g_ =
-        get_parameter("pitch_gravity_compensation_g").as_double();
-    pitch_gravity_compensation_sign_ =
-        get_parameter("pitch_gravity_compensation_sign").as_double();
-    pitch_gravity_compensation_use_imu_pitch_ =
-        get_parameter("pitch_gravity_compensation_use_imu_pitch").as_bool();
 
     green_h_low_ = static_cast<int>(get_parameter("green_h_low").as_int());
     green_s_low_ = static_cast<int>(get_parameter("green_s_low").as_int());
@@ -291,11 +282,14 @@ private:
         {0.0, 0.0, 1.0},
     };
     guidance_.configure(
-        K, yaw_navigation_ratio_, pitch_navigation_ratio_,
-        yaw_closing_velocity_, pitch_closing_velocity_, yaw_angle_control_gain_,
-        pitch_angle_control_gain_, yaw_max_overload_g_, pitch_max_overload_g_,
-        roll_compensation_, roll_sign_, use_kalman_filter_, rate_filter_alpha_,
-        yaw_kalman_parameters_, pitch_kalman_parameters_);
+        K, yaw_navigation_ratio_, yaw_closing_velocity_,
+        pitch_closing_velocity_, yaw_angle_control_gain_, yaw_max_overload_g_,
+        pitch_max_overload_g_, roll_compensation_, roll_sign_,
+        use_kalman_filter_, rate_filter_alpha_, yaw_kalman_parameters_,
+        pitch_kalman_parameters_);
+    guidance_.configurePitchZem(
+        pitch_zem_gain_, pitch_time_to_go_sec_, pitch_predicted_range_m_,
+        pitch_relative_vertical_velocity_mps_, pitch_zem_include_gravity_);
   }
 
   void onImu(sensor_msgs::msg::Imu::ConstSharedPtr msg) {
@@ -303,9 +297,7 @@ private:
       return;
     }
     latest_roll_rad_ = quaternionToRoll(*msg);
-    latest_pitch_rad_ = quaternionToPitch(*msg);
     has_roll_ = true;
-    has_pitch_ = true;
   }
 
   void onGyro(sensor_msgs::msg::Imu::ConstSharedPtr msg) {
@@ -370,31 +362,13 @@ private:
     const auto result = guidance_.update(detection.x, detection.y, dt, roll_rad,
                                          latest_gyro_b_);
 
-    const double pitch_gravity_comp_g = pitchGravityCompensationG();
-    const double pitch_cmd_g =
-        pitch_output_sign_ * result.pitch_overload_g + pitch_gravity_comp_g;
+    const double pitch_cmd_g = pitch_output_sign_ * result.pitch_overload_g;
     const double yaw_cmd_g = yaw_output_sign_ * result.yaw_overload_g;
     publishOverload(pitch_cmd_g, yaw_cmd_g);
     publishLosRate(result.pitch_los_rate_rad_s, result.yaw_los_rate_rad_s);
     publishTargetPixel(msg, detection.x, detection.y, true);
-    publishStatus(detection, result, true, pitch_cmd_g, yaw_cmd_g,
-                  pitch_gravity_comp_g);
+    publishStatus(detection, result, true, pitch_cmd_g, yaw_cmd_g);
     publishVisualization(*msg, cv_ptr, detection);
-  }
-
-  double pitchGravityCompensationG() const {
-    if (!pitch_gravity_compensation_enabled_) {
-      return 0.0;
-    }
-
-    double pitch_rad = 0.0;
-    if (pitch_gravity_compensation_use_imu_pitch_ && has_pitch_) {
-      pitch_rad = latest_pitch_rad_;
-    }
-
-    const double pitch_axis_projection = std::max(0.0, std::cos(pitch_rad));
-    return pitch_gravity_compensation_sign_ * pitch_gravity_compensation_g_ *
-           pitch_axis_projection;
   }
 
   double imageDt(sensor_msgs::msg::Image::ConstSharedPtr msg) {
@@ -450,8 +424,7 @@ private:
 
   void publishStatus(const DetectionResult &detection,
                      const GuidanceResult &result, bool detected,
-                     double pitch_cmd_g = 0.0, double yaw_cmd_g = 0.0,
-                     double pitch_gravity_comp_g = 0.0) {
+                     double pitch_cmd_g = 0.0, double yaw_cmd_g = 0.0) {
     const auto stamp = now();
     if (has_last_status_time_ &&
         (stamp - last_status_time_).seconds() < status_period_sec_) {
@@ -468,8 +441,9 @@ private:
              << "), area=" << detection.area << ", los=("
              << result.yaw_los_angle_rad << ", " << result.pitch_los_angle_rad
              << ") rad, overload=(pitch " << pitch_cmd_g << ", yaw "
-             << yaw_cmd_g << ") g, pitch_gravity_comp=" << pitch_gravity_comp_g
-             << " g";
+             << yaw_cmd_g << ") g, pitch_zem=" << result.pitch_zem_m
+             << " m, t_go="
+             << result.pitch_time_to_go_s << " s";
     }
 
     std_msgs::msg::String msg;
@@ -536,11 +510,14 @@ private:
   std::string yaw_los_rate_topic_;
 
   double yaw_navigation_ratio_{3.0};
-  double pitch_navigation_ratio_{3.0};
   double yaw_closing_velocity_{15.0};
   double pitch_closing_velocity_{15.0};
   double yaw_angle_control_gain_{0.0};
-  double pitch_angle_control_gain_{0.0};
+  double pitch_zem_gain_{1.0};
+  double pitch_time_to_go_sec_{1.0};
+  double pitch_predicted_range_m_{0.0};
+  double pitch_relative_vertical_velocity_mps_{0.0};
+  bool pitch_zem_include_gravity_{true};
   double rate_filter_alpha_{-1.0};
   bool use_kalman_filter_{true};
   KalmanFilterParameters kalman_parameters_;
@@ -553,10 +530,6 @@ private:
   bool convert_ros_gyro_to_guidance_body_{true};
   double yaw_output_sign_{-1.0};
   double pitch_output_sign_{1.0};
-  bool pitch_gravity_compensation_enabled_{true};
-  double pitch_gravity_compensation_g_{1.0};
-  double pitch_gravity_compensation_sign_{1.0};
-  bool pitch_gravity_compensation_use_imu_pitch_{true};
 
   int green_h_low_{45};
   int green_s_low_{80};
@@ -574,9 +547,7 @@ private:
   std::unique_ptr<GreenLightDetector> detector_;
   std::array<double, 3> latest_gyro_b_{0.0, 0.0, 0.0};
   double latest_roll_rad_{0.0};
-  double latest_pitch_rad_{0.0};
   bool has_roll_{false};
-  bool has_pitch_{false};
   bool has_last_image_time_{false};
   rclcpp::Time last_image_time_;
   bool has_last_status_time_{false};

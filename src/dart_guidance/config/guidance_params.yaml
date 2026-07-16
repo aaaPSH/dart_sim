@@ -33,19 +33,20 @@ dart_guidance:
 
     # yaw / pitch 轴向独立制导律参数
     yaw_navigation_ratio: 3.0
-    pitch_navigation_ratio: 3.0
     yaw_closing_velocity: 14.0
     pitch_closing_velocity: 14.0
     yaw_angle_control_gain: 0.0
-    pitch_angle_control_gain: 1.0
+    # 俯仰 ZEM：a_pitch = K_zem/t_go^2 *
+    # (r_z + v_r,z*t_go - 1/2*g*t_go^2)
+    pitch_zem_gain: 1.0
+    pitch_time_to_go_sec: 1.0
+    pitch_predicted_range_m: 0.0       # 0 表示使用 pitch_closing_velocity*t_go
+    pitch_relative_vertical_velocity_mps: 0.0
+    pitch_zem_include_gravity: true
     yaw_max_overload_g: 0.7
     pitch_max_overload_g: 0.7
     yaw_output_sign: -1.0          # 偏航过载输出符号
     pitch_output_sign: 1.0         # 俯仰过载输出符号
-    pitch_gravity_compensation_enabled: false
-    pitch_gravity_compensation_g: 1.0       # 水平飞行时补偿 1g
-    pitch_gravity_compensation_sign: 1.0     # 正值对应插件 pitch 相对 Z 正方向
-    pitch_gravity_compensation_use_imu_pitch: true  # 按 cos(pitch) 投影到 pitch 轴
 
     # ---- 滚转补偿 ----
     roll_compensation: true

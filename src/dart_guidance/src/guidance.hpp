@@ -66,15 +66,6 @@ inline double quaternionToRoll(const sensor_msgs::msg::Imu &msg) {
   return std::atan2(sinr_cosp, cosr_cosp);
 }
 
-inline double quaternionToPitch(const sensor_msgs::msg::Imu &msg) {
-  const auto &q = msg.orientation;
-  const double sinp = 2.0 * (q.w * q.y - q.z * q.x);
-  if (std::abs(sinp) >= 1.0) {
-    return std::copysign(M_PI / 2.0, sinp);
-  }
-  return std::asin(sinp);
-}
-
 inline bool quaternionLooksValid(const sensor_msgs::msg::Imu &msg) {
   const auto &q = msg.orientation;
   const double norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
@@ -88,6 +79,8 @@ struct GuidanceResult {
   double pitch_los_rate_rad_s{0.0};
   double yaw_overload_g{0.0};
   double pitch_overload_g{0.0};
+  double pitch_zem_m{0.0};
+  double pitch_time_to_go_s{0.0};
 };
 
 struct KalmanFilterParameters {
@@ -109,11 +102,9 @@ struct GuidanceDebugState {
 
   // Guidance parameters
   double yaw_navigation_ratio{3.0};
-  double pitch_navigation_ratio{3.0};
   double yaw_closing_velocity{15.0};
   double pitch_closing_velocity{15.0};
   double yaw_angle_control_gain{0.0};
-  double pitch_angle_control_gain{0.0};
   double yaw_max_overload_g{6.0};
   double pitch_max_overload_g{6.0};
 
@@ -153,9 +144,8 @@ struct GuidanceDebugState {
 class ProportionalGuidance {
 public:
   void configure(double camera_matrix[3][3], double yaw_navigation_ratio,
-                 double pitch_navigation_ratio, double yaw_closing_velocity,
-                 double pitch_closing_velocity, double yaw_angle_control_gain,
-                 double pitch_angle_control_gain, double yaw_max_overload_g,
+                 double yaw_closing_velocity, double pitch_closing_velocity,
+                 double yaw_angle_control_gain, double yaw_max_overload_g,
                  double pitch_max_overload_g, bool roll_compensation,
                  double roll_sign, bool use_kalman_filter,
                  double rate_filter_alpha,
@@ -166,11 +156,9 @@ public:
     cx_ = camera_matrix[0][2];
     cy_ = camera_matrix[1][2];
     yaw_navigation_ratio_ = yaw_navigation_ratio;
-    pitch_navigation_ratio_ = pitch_navigation_ratio;
     yaw_closing_velocity_ = yaw_closing_velocity;
     pitch_closing_velocity_ = pitch_closing_velocity;
     yaw_angle_control_gain_ = yaw_angle_control_gain;
-    pitch_angle_control_gain_ = pitch_angle_control_gain;
     yaw_max_overload_g_ = yaw_max_overload_g;
     pitch_max_overload_g_ = pitch_max_overload_g;
     roll_compensation_ = roll_compensation;
@@ -182,6 +170,18 @@ public:
 
     configureKalmanFilter(yaw_filter_, yaw_kalman_parameters_);
     configureKalmanFilter(pitch_filter_, pitch_kalman_parameters_);
+  }
+
+  /// 配置基于预测落点的俯仰控制参数。
+  void configurePitchZem(double gain, double time_to_go_sec,
+                         double predicted_range_m,
+                         double relative_vertical_velocity_mps,
+                         bool include_gravity) {
+    pitch_zem_gain_ = gain;
+    pitch_time_to_go_sec_ = time_to_go_sec;
+    pitch_predicted_range_m_ = predicted_range_m;
+    pitch_relative_vertical_velocity_mps_ = relative_vertical_velocity_mps;
+    pitch_zem_include_gravity_ = include_gravity;
   }
 
   /// @brief Set camera intrinsic matrix directly from CameraInfo.
@@ -231,11 +231,9 @@ public:
     s.cx = cx_;
     s.cy = cy_;
     s.yaw_navigation_ratio = yaw_navigation_ratio_;
-    s.pitch_navigation_ratio = pitch_navigation_ratio_;
     s.yaw_closing_velocity = yaw_closing_velocity_;
     s.pitch_closing_velocity = pitch_closing_velocity_;
     s.yaw_angle_control_gain = yaw_angle_control_gain_;
-    s.pitch_angle_control_gain = pitch_angle_control_gain_;
     s.yaw_max_overload_g = yaw_max_overload_g_;
     s.pitch_max_overload_g = pitch_max_overload_g_;
     s.roll_compensation = roll_compensation_;
@@ -317,17 +315,26 @@ public:
 
     const double yaw_angle_gain = yaw_angle_control_gain_;
     const double yaw_command_rate = yaw_dot + yaw_angle_gain * yaw_angle;
-    const double pitch_angle_gain = pitch_angle_control_gain_;
-    const double pitch_command_rate =
-        pitch_dot;
-        // pitch_angle_gain * pitch_angle;
-        // pitch_dot + pitch_angle_gain * pitch_angle;
     const double yaw_overload_g = yaw_navigation_ratio_ *
                                   yaw_closing_velocity_ * yaw_command_rate /
                                   guidance_detail::kGravity;
+    // 俯仰采用 ZEM：a_z = K_zem / t_go^2 *
+    // (r_z + v_r,z * t_go - 1/2 * g * t_go^2)。
+    // 当前传感器没有绝对测距，因此用 Vc*t_go 作为在线距离尺度；
+    // 目标高度由当前视线俯仰角给出，避免把正常 LOS 旋转直接当作过载。
+    const double t_go = std::max(0.05, pitch_time_to_go_sec_);
+    const double range_m = pitch_predicted_range_m_ > 0.0
+                               ? pitch_predicted_range_m_
+                               : pitch_closing_velocity_ * t_go;
+    const double r_z = range_m * std::sin(pitch_angle);
+    const double zem = r_z + pitch_relative_vertical_velocity_mps_ * t_go -
+                       (pitch_zem_include_gravity_
+                            ? 0.5 * guidance_detail::kGravity * t_go * t_go
+                            : 0.0);
+    const double pitch_accel_mps2 =
+        pitch_zem_gain_ * zem / (t_go * t_go);
     const double pitch_overload_g =
-        pitch_navigation_ratio_ * pitch_closing_velocity_ * pitch_command_rate /
-        guidance_detail::kGravity;
+        pitch_accel_mps2 / guidance_detail::kGravity;
 
     GuidanceResult result;
     result.yaw_los_angle_rad = yaw_angle;
@@ -337,6 +344,8 @@ public:
     result.yaw_overload_g = limitOverload(yaw_overload_g, yaw_max_overload_g_);
     result.pitch_overload_g =
         limitOverload(pitch_overload_g, pitch_max_overload_g_);
+    result.pitch_zem_m = zem;
+    result.pitch_time_to_go_s = t_go;
     return result;
   }
 
@@ -426,11 +435,14 @@ private:
   double cx_{0.0};
   double cy_{0.0};
   double yaw_navigation_ratio_{3.0};
-  double pitch_navigation_ratio_{3.0};
   double yaw_closing_velocity_{15.0};
   double pitch_closing_velocity_{15.0};
   double yaw_angle_control_gain_{0.0};
-  double pitch_angle_control_gain_{0.0};
+  double pitch_zem_gain_{1.0};
+  double pitch_time_to_go_sec_{1.0};
+  double pitch_predicted_range_m_{0.0};
+  double pitch_relative_vertical_velocity_mps_{0.0};
+  bool pitch_zem_include_gravity_{true};
   double yaw_max_overload_g_{6.0};
   double pitch_max_overload_g_{6.0};
   bool roll_compensation_{true};
