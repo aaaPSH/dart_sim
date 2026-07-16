@@ -20,6 +20,9 @@
   # 自定义参数文件
   ros2 launch dart_launcher gazebo_launcher.launch.py params:=/path/to/custom.yaml
 
+  # 末端移动目标：检测到飞镖发出 1.2s 后开始移动
+  ros2 launch dart_launcher gazebo_launcher.launch.py target_motion_mode:=terminal
+
 注意: 制导节点需单独启动:
   ros2 launch dart_guidance guidance.launch.py
 """
@@ -62,6 +65,11 @@ def generate_launch_description():
         default_value="true",
         description="设为 'true' 则使用 Gazebo 仿真时钟。",
     )
+    arg_target_motion_mode = DeclareLaunchArgument(
+        "target_motion_mode",
+        default_value="random",
+        description="目标运动模式: random 或 terminal。",
+    )
 
     # ---- 公共参数 ----
     sim_time_param = {"use_sim_time": LaunchConfiguration("use_sim_time")}
@@ -87,7 +95,11 @@ def generate_launch_description():
     node_launcher = Node(
         package="dart_launcher",
         executable="launcher_controller",
-        parameters=[LaunchConfiguration("params"), sim_time_param],
+        parameters=[
+            LaunchConfiguration("params"),
+            {"guidance_light_motion_mode": LaunchConfiguration("target_motion_mode")},
+            sim_time_param,
+        ],
         output="screen",
     )
 
@@ -97,6 +109,7 @@ def generate_launch_description():
             arg_world,
             arg_params,
             arg_use_sim_time,
+            arg_target_motion_mode,
             gzserver,
             gzclient,
             node_rsp,

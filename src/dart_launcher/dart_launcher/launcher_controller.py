@@ -7,7 +7,7 @@ from typing import Optional
 import rclpy
 from rclpy._rclpy_pybind11 import RCLError
 from ament_index_python.packages import get_package_share_directory
-from gazebo_msgs.msg import EntityState
+from gazebo_msgs.msg import EntityState, ModelStates
 from gazebo_msgs.srv import DeleteEntity, SetEntityState, SpawnEntity
 from geometry_msgs.msg import Pose, Twist
 from rclpy.clock import Clock, ClockType
@@ -78,12 +78,17 @@ class DartLauncherController(Node):
         self.declare_parameter("service_wait_timeout_sec", 5.0)
         self.declare_parameter("guidance_light_enabled", True)
         self.declare_parameter("guidance_light_model_name", "green_guidance_light")
+        self.declare_parameter("guidance_light_motion_mode", "random")
         self.declare_parameter("guidance_light_follow_launch_yaw", False)
         self.declare_parameter("guidance_light_right_bearing_deg", 7.8)
         self.declare_parameter("guidance_light_distance_m", 24.6)
         self.declare_parameter("guidance_light_random_lateral_m", 0.28)
+        self.declare_parameter("guidance_light_terminal_start_delay_sec", 1.20)
         self.declare_parameter("guidance_light_move_duration_sec", 0.60)
         self.declare_parameter("guidance_light_update_rate_hz", 60.0)
+        self.declare_parameter("miss_distance_timeout_sec", 10.0)
+        self.declare_parameter("miss_distance_stop_speed_mps", 0.20)
+        self.declare_parameter("miss_distance_min_tracking_sec", 0.20)
 
         self.use_gazebo = bool(self.get_parameter("use_gazebo").value)
         self.dart_model_name = str(self.get_parameter("dart_model_name").value)
@@ -102,6 +107,7 @@ class DartLauncherController(Node):
             self.yaw_min_rad,
             self.yaw_max_rad,
         )
+        self.roll_rate_rad_s = 0.0
         self.launch_twist_topic = str(self.get_parameter("launch_twist_topic").value)
         self.launch_command_repeat_count = max(
             1, int(self.get_parameter("launch_command_repeat_count").value)
@@ -143,6 +149,9 @@ class DartLauncherController(Node):
         self.guidance_light_model_name = str(
             self.get_parameter("guidance_light_model_name").value
         )
+        self.guidance_light_motion_mode = self._normalize_guidance_light_motion_mode(
+            str(self.get_parameter("guidance_light_motion_mode").value)
+        )
         self.guidance_light_follow_launch_yaw = bool(
             self.get_parameter("guidance_light_follow_launch_yaw").value
         )
@@ -155,6 +164,10 @@ class DartLauncherController(Node):
         self.guidance_light_random_lateral_m = max(
             0.0, float(self.get_parameter("guidance_light_random_lateral_m").value)
         )
+        self.guidance_light_terminal_start_delay_sec = max(
+            0.0,
+            float(self.get_parameter("guidance_light_terminal_start_delay_sec").value),
+        )
         self.guidance_light_move_duration_sec = max(
             0.0, float(self.get_parameter("guidance_light_move_duration_sec").value)
         )
@@ -162,6 +175,15 @@ class DartLauncherController(Node):
             1.0, float(self.get_parameter("guidance_light_update_rate_hz").value)
         )
         self.guidance_light_update_period_sec = 1.0 / guidance_light_update_rate_hz
+        self.miss_distance_timeout_sec = max(
+            0.0, float(self.get_parameter("miss_distance_timeout_sec").value)
+        )
+        self.miss_distance_stop_speed_mps = max(
+            0.0, float(self.get_parameter("miss_distance_stop_speed_mps").value)
+        )
+        self.miss_distance_min_tracking_sec = max(
+            0.0, float(self.get_parameter("miss_distance_min_tracking_sec").value)
+        )
 
         self.dart_xml = self._read_dart_urdf()
         self.dart_spawned = False
@@ -175,20 +197,33 @@ class DartLauncherController(Node):
         self.launch_command_msg: Optional[Twist] = None
         self.launch_command_remaining = 0
         self.guidance_light_timer = None
+        self.guidance_light_delay_timer = None
         self.guidance_light_start_time_sec = 0.0
         self.guidance_light_start_pose: Optional[Pose] = None
         self.guidance_light_target_pose: Optional[Pose] = None
         self.guidance_light_warned_unavailable = False
+        self.miss_distance_active = False
+        self.miss_distance_start_time_sec = 0.0
+        self.miss_distance_best_m: Optional[float] = None
+        self.miss_distance_best_elapsed_sec = 0.0
+        self.miss_distance_previous_relative = None
+        self.miss_distance_previous_elapsed_sec = 0.0
+        self.miss_distance_timeout_timer = None
         self.steady_clock = Clock(clock_type=ClockType.STEADY_TIME)
 
         self.joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self.status_pub = self.create_publisher(String, "~/status", 10)
         self.launch_twist_pub = self.create_publisher(Twist, self.launch_twist_topic, 10)
+        self.miss_distance_pub = self.create_publisher(Float64, "~/miss_distance_m", 10)
 
         self.create_subscription(Float64, "~/pitch_deg", self._on_pitch_deg, 10)
         self.create_subscription(Float64, "~/yaw_deg", self._on_yaw_deg, 10)
+        self.create_subscription(
+            Float64, "~/roll_rate_deg_s", self._on_roll_rate_deg_s, 10
+        )
         self.create_subscription(Empty, "~/load", self._on_load, 10)
         self.create_subscription(Float64, "~/fire", self._on_fire, 10)
+        self.create_subscription(ModelStates, "/model_states", self._on_model_states, 10)
 
         self.spawn_client = self.create_client(SpawnEntity, "/spawn_entity")
         self.delete_client = self.create_client(DeleteEntity, "/delete_entity")
@@ -211,11 +246,15 @@ class DartLauncherController(Node):
         self.get_logger().info(
             "Dart launcher ready. Topics: /dart_launcher/pitch_deg "
             "and /dart_launcher/yaw_deg (std_msgs/Float64 degrees), "
+            "/dart_launcher/roll_rate_deg_s "
+            "(std_msgs/Float64 deg/s roll about dart +x), "
             "/dart_launcher/load (std_msgs/Empty), /dart_launcher/fire "
             "(std_msgs/Float64 m/s), "
             "/dart_launcher/pitch_overload_g and /dart_launcher/yaw_overload_g "
-            f"(std_msgs/Float64 g). Green guidance light moves for "
-            f"{self.guidance_light_move_duration_sec:.2f} s after each fire."
+            "(std_msgs/Float64 g), /dart_launcher/miss_distance_m "
+            "(std_msgs/Float64 m). Green guidance light moves for "
+            f"{self.guidance_light_move_duration_sec:.2f} s after each fire "
+            f"in '{self.guidance_light_motion_mode}' mode."
         )
 
     def _read_dart_urdf(self) -> str:
@@ -223,6 +262,23 @@ class DartLauncherController(Node):
         relative_path = str(self.get_parameter("dart_urdf_path").value)
         urdf_path = Path(get_package_share_directory(package)) / relative_path
         return urdf_path.read_text()
+
+    def _normalize_guidance_light_motion_mode(self, mode: str) -> str:
+        normalized = mode.strip().lower().replace("-", "_")
+        if normalized in ("random", "random_move", "random_moving"):
+            return "random"
+        if normalized in ("terminal", "terminal_move", "terminal_moving", "end"):
+            return "terminal"
+
+        self.get_logger().warning(
+            f"Unknown guidance light motion mode '{mode}'; falling back to 'random'."
+        )
+        return "random"
+
+    def _guidance_light_move_start_delay_sec(self) -> float:
+        if self.guidance_light_motion_mode == "terminal":
+            return self.guidance_light_terminal_start_delay_sec
+        return 0.0
 
     def _publish_status(self, text: str) -> None:
         msg = String()
@@ -257,6 +313,146 @@ class DartLauncherController(Node):
 
         if self.use_gazebo and self.dart_loaded:
             self.load_dart(clear_pending_fire=False)
+
+    def _on_roll_rate_deg_s(self, msg: Float64) -> None:
+        self.roll_rate_rad_s = math.radians(float(msg.data))
+        roll_rate_deg_s = math.degrees(self.roll_rate_rad_s)
+        self._publish_status(f"launch roll rate set to {roll_rate_deg_s:.2f} deg/s")
+        self.get_logger().info(
+            f"Launch roll rate set to {roll_rate_deg_s:.2f} deg/s"
+        )
+
+    def _on_model_states(self, msg: ModelStates) -> None:
+        if not self.miss_distance_active:
+            return
+
+        try:
+            dart_index = msg.name.index(self.dart_model_name)
+            target_index = msg.name.index(self.guidance_light_model_name)
+        except ValueError:
+            return
+
+        dart_position = msg.pose[dart_index].position
+        target_position = msg.pose[target_index].position
+        relative = (
+            dart_position.x - target_position.x,
+            dart_position.y - target_position.y,
+            dart_position.z - target_position.z,
+        )
+        elapsed_sec = time.monotonic() - self.miss_distance_start_time_sec
+
+        self._update_miss_distance_best(relative, elapsed_sec)
+        self.miss_distance_previous_relative = relative
+        self.miss_distance_previous_elapsed_sec = elapsed_sec
+
+        if elapsed_sec < self.miss_distance_min_tracking_sec:
+            return
+
+        dart_speed_mps = self._linear_speed_mps(msg.twist[dart_index])
+        if dart_speed_mps <= self.miss_distance_stop_speed_mps:
+            self._finish_miss_distance_tracking("dart stopped")
+
+    def _start_miss_distance_tracking(self) -> None:
+        if not self.guidance_light_enabled:
+            return
+
+        if self.miss_distance_timeout_timer is not None:
+            self.miss_distance_timeout_timer.cancel()
+            self.miss_distance_timeout_timer = None
+
+        self.miss_distance_active = True
+        self.miss_distance_start_time_sec = time.monotonic()
+        self.miss_distance_best_m = None
+        self.miss_distance_best_elapsed_sec = 0.0
+        self.miss_distance_previous_relative = None
+        self.miss_distance_previous_elapsed_sec = 0.0
+
+        if self.miss_distance_timeout_sec > 0.0:
+            self.miss_distance_timeout_timer = self.create_timer(
+                self.miss_distance_timeout_sec,
+                lambda: self._finish_miss_distance_tracking("timeout"),
+                clock=self.steady_clock,
+            )
+
+    def _update_miss_distance_best(self, relative, elapsed_sec: float) -> None:
+        if self.miss_distance_previous_relative is None:
+            distance_m = self._vector_norm(relative)
+            best_elapsed_sec = elapsed_sec
+        else:
+            distance_m, fraction = self._relative_segment_min_distance(
+                self.miss_distance_previous_relative, relative
+            )
+            previous_elapsed_sec = self.miss_distance_previous_elapsed_sec
+            best_elapsed_sec = previous_elapsed_sec + fraction * (
+                elapsed_sec - previous_elapsed_sec
+            )
+
+        if self.miss_distance_best_m is None or distance_m < self.miss_distance_best_m:
+            self.miss_distance_best_m = distance_m
+            self.miss_distance_best_elapsed_sec = best_elapsed_sec
+
+    def _finish_miss_distance_tracking(self, reason: str) -> None:
+        if not self.miss_distance_active:
+            return
+
+        self.miss_distance_active = False
+        if self.miss_distance_timeout_timer is not None:
+            self.miss_distance_timeout_timer.cancel()
+            self.miss_distance_timeout_timer = None
+
+        if self.miss_distance_best_m is None:
+            self._publish_status("miss distance unavailable: no model state samples")
+            self.get_logger().warning(
+                "Miss distance unavailable: no model state samples."
+            )
+            return
+
+        msg = Float64()
+        msg.data = self.miss_distance_best_m
+        self.miss_distance_pub.publish(msg)
+
+        text = (
+            f"miss distance={self.miss_distance_best_m:.3f} m, "
+            f"best_time={self.miss_distance_best_elapsed_sec:.3f} s, "
+            f"reason={reason}"
+        )
+        self._publish_status(text)
+        self.get_logger().info(text)
+
+    @staticmethod
+    def _linear_speed_mps(twist: Twist) -> float:
+        linear = twist.linear
+        return math.sqrt(
+            linear.x * linear.x + linear.y * linear.y + linear.z * linear.z
+        )
+
+    @staticmethod
+    def _vector_norm(vector) -> float:
+        return math.sqrt(
+            vector[0] * vector[0]
+            + vector[1] * vector[1]
+            + vector[2] * vector[2]
+        )
+
+    @staticmethod
+    def _relative_segment_min_distance(start, end):
+        delta = (
+            end[0] - start[0],
+            end[1] - start[1],
+            end[2] - start[2],
+        )
+        denominator = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]
+        if denominator <= 1e-12:
+            return DartLauncherController._vector_norm(end), 1.0
+
+        numerator = -(start[0] * delta[0] + start[1] * delta[1] + start[2] * delta[2])
+        fraction = clamp(numerator / denominator, 0.0, 1.0)
+        closest = (
+            start[0] + fraction * delta[0],
+            start[1] + fraction * delta[1],
+            start[2] + fraction * delta[2],
+        )
+        return DartLauncherController._vector_norm(closest), fraction
 
     def _on_load(self, _: Empty) -> None:
         self.load_dart(clear_pending_fire=self.pending_fire_speed is None)
@@ -300,6 +496,9 @@ class DartLauncherController(Node):
         if self.loading_in_progress:
             self._publish_status("load ignored: dart is already loading")
             return
+
+        if self.miss_distance_active:
+            self._finish_miss_distance_tracking("dart reloaded")
 
         if clear_pending_fire:
             self.pending_fire_speed = None
@@ -412,28 +611,36 @@ class DartLauncherController(Node):
         twist.linear.x = speed_mps * direction[0]
         twist.linear.y = speed_mps * direction[1]
         twist.linear.z = speed_mps * direction[2]
-        twist.angular.x = 0.0
-        twist.angular.y = 0.0
-        twist.angular.z = 0.0
+        roll_rate_rad_s = self.roll_rate_rad_s
+        twist.angular.x = roll_rate_rad_s * direction[0]
+        twist.angular.y = roll_rate_rad_s * direction[1]
+        twist.angular.z = roll_rate_rad_s * direction[2]
 
         self.get_logger().info(
-            "Publishing launch velocity to %s: linear=(%.2f, %.2f, %.2f) m/s"
+            "Publishing launch velocity to %s: linear=(%.2f, %.2f, %.2f) m/s, "
+            "angular=(%.2f, %.2f, %.2f) rad/s, roll_rate=%.2f deg/s"
             % (
                 self.launch_twist_topic,
                 twist.linear.x,
                 twist.linear.y,
                 twist.linear.z,
+                twist.angular.x,
+                twist.angular.y,
+                twist.angular.z,
+                math.degrees(roll_rate_rad_s),
             )
         )
 
         self._set_dart_launch_state(launch_pose, twist)
         self._start_launch_twist_burst(twist)
+        self._schedule_guidance_light_motion(launch_pose)
+        self._start_miss_distance_tracking()
         self._unpause_physics()
-        self._start_guidance_light_motion(launch_pose)
         self._publish_status(
             f"dart fired at {speed_mps:.2f} m/s and "
             f"pitch={math.degrees(self.pitch_rad):.2f} deg, "
-            f"yaw={math.degrees(self.yaw_rad):.2f} deg"
+            f"yaw={math.degrees(self.yaw_rad):.2f} deg, "
+            f"roll_rate={math.degrees(roll_rate_rad_s):.2f} deg/s"
         )
 
     def _set_dart_launch_state(self, pose: Pose, twist: Twist) -> bool:
@@ -500,9 +707,13 @@ class DartLauncherController(Node):
             self.launch_command_timer = None
             self.launch_command_msg = None
 
-    def _start_guidance_light_motion(self, launch_pose: Pose) -> None:
+    def _schedule_guidance_light_motion(self, launch_pose: Pose) -> None:
         if not self.guidance_light_enabled:
             return
+
+        if self.guidance_light_delay_timer is not None:
+            self.guidance_light_delay_timer.cancel()
+            self.guidance_light_delay_timer = None
 
         if self.guidance_light_timer is not None:
             self.guidance_light_timer.cancel()
@@ -522,19 +733,45 @@ class DartLauncherController(Node):
         self.guidance_light_target_pose = target_pose
         self._set_guidance_light_pose(center_pose)
 
+        start_delay_sec = self._guidance_light_move_start_delay_sec()
         self.get_logger().info(
-            "Guidance light moving to bearing right %.2f deg, distance %.2f m, "
-            "lateral offset %.3f m over %.3f s."
+            "Guidance light mode '%s': moving to bearing right %.2f deg, "
+            "distance %.2f m, lateral offset %.3f m after %.3f s delay "
+            "over %.3f s."
             % (
+                self.guidance_light_motion_mode,
                 math.degrees(self.guidance_light_right_bearing_rad),
                 self.guidance_light_distance_m,
                 random_lateral_m,
+                start_delay_sec,
                 self.guidance_light_move_duration_sec,
             )
         )
 
+        if start_delay_sec <= 0.0:
+            self._begin_guidance_light_motion()
+            return
+
+        self.guidance_light_delay_timer = self.create_timer(
+            max(0.001, start_delay_sec),
+            self._begin_guidance_light_motion,
+            clock=self.steady_clock,
+        )
+
+    def _begin_guidance_light_motion(self) -> None:
+        if self.guidance_light_delay_timer is not None:
+            self.guidance_light_delay_timer.cancel()
+            self.guidance_light_delay_timer = None
+
+        if self.guidance_light_target_pose is None:
+            return
+
+        self.guidance_light_start_time_sec = time.monotonic()
+
         if self.guidance_light_move_duration_sec <= 0.0:
-            self._set_guidance_light_pose(target_pose, log_result=True)
+            self._set_guidance_light_pose(
+                self.guidance_light_target_pose, log_result=True
+            )
             return
 
         self.guidance_light_timer = self.create_timer(

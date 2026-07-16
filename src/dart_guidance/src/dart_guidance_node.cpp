@@ -114,6 +114,8 @@ private:
     declare_parameter("kalman_process_rate_variance", 0.02);
     declare_parameter("kalman_measurement_angle_variance", 0.0025);
     declare_parameter("kalman_measurement_rate_variance", 10.0);
+    declareAxisKalmanParameters("yaw");
+    declareAxisKalmanParameters("pitch");
     declare_parameter("max_overload_g", 6.0);
     declare_parameter("yaw_max_overload_g",
                       std::numeric_limits<double>::quiet_NaN());
@@ -175,16 +177,22 @@ private:
         get_parameter("pitch_angle_control_gain").as_double();
     rate_filter_alpha_ = get_parameter("rate_filter_alpha").as_double();
     use_kalman_filter_ = get_parameter("use_kalman_filter").as_bool();
-    kalman_angle_variance_ = get_parameter("kalman_angle_variance").as_double();
-    kalman_rate_variance_ = get_parameter("kalman_rate_variance").as_double();
-    kalman_process_angle_variance_ =
+    kalman_parameters_.angle_variance =
+        get_parameter("kalman_angle_variance").as_double();
+    kalman_parameters_.rate_variance =
+        get_parameter("kalman_rate_variance").as_double();
+    kalman_parameters_.process_angle_variance =
         get_parameter("kalman_process_angle_variance").as_double();
-    kalman_process_rate_variance_ =
+    kalman_parameters_.process_rate_variance =
         get_parameter("kalman_process_rate_variance").as_double();
-    kalman_measurement_angle_variance_ =
+    kalman_parameters_.measurement_angle_variance =
         get_parameter("kalman_measurement_angle_variance").as_double();
-    kalman_measurement_rate_variance_ =
+    kalman_parameters_.measurement_rate_variance =
         get_parameter("kalman_measurement_rate_variance").as_double();
+    yaw_kalman_parameters_ =
+        loadAxisKalmanParameters("yaw", kalman_parameters_);
+    pitch_kalman_parameters_ =
+        loadAxisKalmanParameters("pitch", kalman_parameters_);
     const double max_overload_g = get_parameter("max_overload_g").as_double();
     yaw_max_overload_g_ =
         axisParameterOrDefault("yaw_max_overload_g", max_overload_g);
@@ -228,6 +236,42 @@ private:
     return std::isfinite(value) ? value : default_value;
   }
 
+  void declareAxisKalmanParameters(const std::string &axis) {
+    const double use_common_default = std::numeric_limits<double>::quiet_NaN();
+    declare_parameter(axis + "_kalman_angle_variance", use_common_default);
+    declare_parameter(axis + "_kalman_rate_variance", use_common_default);
+    declare_parameter(axis + "_kalman_process_angle_variance",
+                      use_common_default);
+    declare_parameter(axis + "_kalman_process_rate_variance",
+                      use_common_default);
+    declare_parameter(axis + "_kalman_measurement_angle_variance",
+                      use_common_default);
+    declare_parameter(axis + "_kalman_measurement_rate_variance",
+                      use_common_default);
+  }
+
+  KalmanFilterParameters
+  loadAxisKalmanParameters(const std::string &axis,
+                           const KalmanFilterParameters &defaults) const {
+    KalmanFilterParameters parameters = defaults;
+    parameters.angle_variance = axisParameterOrDefault(
+        axis + "_kalman_angle_variance", defaults.angle_variance);
+    parameters.rate_variance = axisParameterOrDefault(
+        axis + "_kalman_rate_variance", defaults.rate_variance);
+    parameters.process_angle_variance =
+        axisParameterOrDefault(axis + "_kalman_process_angle_variance",
+                               defaults.process_angle_variance);
+    parameters.process_rate_variance = axisParameterOrDefault(
+        axis + "_kalman_process_rate_variance", defaults.process_rate_variance);
+    parameters.measurement_angle_variance =
+        axisParameterOrDefault(axis + "_kalman_measurement_angle_variance",
+                               defaults.measurement_angle_variance);
+    parameters.measurement_rate_variance =
+        axisParameterOrDefault(axis + "_kalman_measurement_rate_variance",
+                               defaults.measurement_rate_variance);
+    return parameters;
+  }
+
   void configureGuidance() {
     // K230 GC2093 standard lens fallback. CameraInfo overrides this at runtime.
     const double default_width = 320.0;
@@ -251,9 +295,7 @@ private:
         yaw_closing_velocity_, pitch_closing_velocity_, yaw_angle_control_gain_,
         pitch_angle_control_gain_, yaw_max_overload_g_, pitch_max_overload_g_,
         roll_compensation_, roll_sign_, use_kalman_filter_, rate_filter_alpha_,
-        kalman_angle_variance_, kalman_rate_variance_,
-        kalman_process_angle_variance_, kalman_process_rate_variance_,
-        kalman_measurement_angle_variance_, kalman_measurement_rate_variance_);
+        yaw_kalman_parameters_, pitch_kalman_parameters_);
   }
 
   void onImu(sensor_msgs::msg::Imu::ConstSharedPtr msg) {
@@ -426,8 +468,8 @@ private:
              << "), area=" << detection.area << ", los=("
              << result.yaw_los_angle_rad << ", " << result.pitch_los_angle_rad
              << ") rad, overload=(pitch " << pitch_cmd_g << ", yaw "
-             << yaw_cmd_g << ") g, pitch_gravity_comp="
-             << pitch_gravity_comp_g << " g";
+             << yaw_cmd_g << ") g, pitch_gravity_comp=" << pitch_gravity_comp_g
+             << " g";
     }
 
     std_msgs::msg::String msg;
@@ -501,12 +543,9 @@ private:
   double pitch_angle_control_gain_{0.0};
   double rate_filter_alpha_{-1.0};
   bool use_kalman_filter_{true};
-  double kalman_angle_variance_{0.05};
-  double kalman_rate_variance_{1.0};
-  double kalman_process_angle_variance_{0.0001};
-  double kalman_process_rate_variance_{0.02};
-  double kalman_measurement_angle_variance_{0.0025};
-  double kalman_measurement_rate_variance_{10.0};
+  KalmanFilterParameters kalman_parameters_;
+  KalmanFilterParameters yaw_kalman_parameters_;
+  KalmanFilterParameters pitch_kalman_parameters_;
   double yaw_max_overload_g_{6.0};
   double pitch_max_overload_g_{6.0};
   bool roll_compensation_{true};

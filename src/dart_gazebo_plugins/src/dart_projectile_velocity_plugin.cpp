@@ -237,8 +237,10 @@ private:
 
     RCLCPP_INFO(
       ros_node_->get_logger(),
-      "Applied dart launch velocity: linear=(%.2f, %.2f, %.2f) m/s.",
-      linear.X(), linear.Y(), linear.Z());
+      "Applied dart launch velocity: linear=(%.2f, %.2f, %.2f) m/s, "
+      "angular=(%.2f, %.2f, %.2f) rad/s.",
+      linear.X(), linear.Y(), linear.Z(),
+      angular.X(), angular.Y(), angular.Z());
   }
 
   void ApplyAngularDamping(double dt)
@@ -290,7 +292,8 @@ private:
   void AlignPoseToVelocity()
   {
     const auto velocity = link_->WorldLinearVel();
-    if (velocity.Length() < align_min_speed_mps_) {
+    const double speed = velocity.Length();
+    if (speed < align_min_speed_mps_ || speed < 1e-6) {
       return;
     }
 
@@ -300,16 +303,23 @@ private:
       horizontal_speed > 1e-6 ? std::atan2(velocity.Y(), velocity.X()) :
       current_pose.Rot().Yaw();
     const double pitch = -std::atan2(velocity.Z(), horizontal_speed);
-    const ignition::math::Quaterniond rotation(0.0, pitch, yaw);
+    const double roll = current_pose.Rot().Roll();
+    const ignition::math::Quaterniond rotation(roll, pitch, yaw);
     const ignition::math::Pose3d aligned_pose(current_pose.Pos(), rotation);
 
     model_->SetLinkWorldPose(aligned_pose, link_);
 
-    const ignition::math::Vector3d zero_angular_velocity(0.0, 0.0, 0.0);
+    const ignition::math::Vector3d roll_axis = velocity / speed;
+    const auto angular_velocity = link_->WorldAngularVel();
+    const double roll_rate =
+      angular_velocity.X() * roll_axis.X() +
+      angular_velocity.Y() * roll_axis.Y() +
+      angular_velocity.Z() * roll_axis.Z();
+    const ignition::math::Vector3d roll_angular_velocity = roll_axis * roll_rate;
     model_->SetLinearVel(velocity);
     link_->SetLinearVel(velocity);
-    model_->SetAngularVel(zero_angular_velocity);
-    link_->SetAngularVel(zero_angular_velocity);
+    model_->SetAngularVel(roll_angular_velocity);
+    link_->SetAngularVel(roll_angular_velocity);
   }
 
   bool VectorsClose(

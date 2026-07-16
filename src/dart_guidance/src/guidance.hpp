@@ -90,6 +90,15 @@ struct GuidanceResult {
   double pitch_overload_g{0.0};
 };
 
+struct KalmanFilterParameters {
+  double angle_variance{0.05};
+  double rate_variance{1.0};
+  double process_angle_variance{0.0001};
+  double process_rate_variance{0.02};
+  double measurement_angle_variance{0.0025};
+  double measurement_rate_variance{10.0};
+};
+
 /// @brief Snapshot of all ProportionalGuidance state for debugging / telemetry.
 struct GuidanceDebugState {
   // Camera model
@@ -123,12 +132,8 @@ struct GuidanceDebugState {
   bool has_last_los_b{false};
 
   // Kalman filter parameters
-  double kalman_angle_variance{0.05};
-  double kalman_rate_variance{1.0};
-  double kalman_process_angle_variance{0.0001};
-  double kalman_process_rate_variance{0.02};
-  double kalman_measurement_angle_variance{0.0025};
-  double kalman_measurement_rate_variance{10.0};
+  KalmanFilterParameters yaw_kalman;
+  KalmanFilterParameters pitch_kalman;
 
   // Kalman yaw filter internal state
   bool yaw_kf_initialized{false};
@@ -153,12 +158,9 @@ public:
                  double pitch_angle_control_gain, double yaw_max_overload_g,
                  double pitch_max_overload_g, bool roll_compensation,
                  double roll_sign, bool use_kalman_filter,
-                 double rate_filter_alpha, double kalman_angle_variance,
-                 double kalman_rate_variance,
-                 double kalman_process_angle_variance,
-                 double kalman_process_rate_variance,
-                 double kalman_measurement_angle_variance,
-                 double kalman_measurement_rate_variance) {
+                 double rate_filter_alpha,
+                 const KalmanFilterParameters &yaw_kalman_parameters,
+                 const KalmanFilterParameters &pitch_kalman_parameters) {
     fx_ = camera_matrix[0][0];
     fy_ = camera_matrix[1][1];
     cx_ = camera_matrix[0][2];
@@ -175,21 +177,11 @@ public:
     roll_sign_ = roll_sign;
     use_kalman_filter_ = use_kalman_filter;
     rate_filter_alpha_ = rate_filter_alpha;
-    kalman_angle_variance_ = kalman_angle_variance;
-    kalman_rate_variance_ = kalman_rate_variance;
-    kalman_process_angle_variance_ = kalman_process_angle_variance;
-    kalman_process_rate_variance_ = kalman_process_rate_variance;
-    kalman_measurement_angle_variance_ = kalman_measurement_angle_variance;
-    kalman_measurement_rate_variance_ = kalman_measurement_rate_variance;
+    yaw_kalman_parameters_ = yaw_kalman_parameters;
+    pitch_kalman_parameters_ = pitch_kalman_parameters;
 
-    yaw_filter_.configure(
-        kalman_angle_variance, kalman_rate_variance,
-        kalman_process_angle_variance, kalman_process_rate_variance,
-        kalman_measurement_angle_variance, kalman_measurement_rate_variance);
-    pitch_filter_.configure(
-        kalman_angle_variance, kalman_rate_variance,
-        kalman_process_angle_variance, kalman_process_rate_variance,
-        kalman_measurement_angle_variance, kalman_measurement_rate_variance);
+    configureKalmanFilter(yaw_filter_, yaw_kalman_parameters_);
+    configureKalmanFilter(pitch_filter_, pitch_kalman_parameters_);
   }
 
   /// @brief Set camera intrinsic matrix directly from CameraInfo.
@@ -210,14 +202,8 @@ public:
     has_filtered_rate_ = false;
     yaw_filter_ = kalman_utils::AxisKalmanFilter();
     pitch_filter_ = kalman_utils::AxisKalmanFilter();
-    yaw_filter_.configure(
-        kalman_angle_variance_, kalman_rate_variance_,
-        kalman_process_angle_variance_, kalman_process_rate_variance_,
-        kalman_measurement_angle_variance_, kalman_measurement_rate_variance_);
-    pitch_filter_.configure(
-        kalman_angle_variance_, kalman_rate_variance_,
-        kalman_process_angle_variance_, kalman_process_rate_variance_,
-        kalman_measurement_angle_variance_, kalman_measurement_rate_variance_);
+    configureKalmanFilter(yaw_filter_, yaw_kalman_parameters_);
+    configureKalmanFilter(pitch_filter_, pitch_kalman_parameters_);
   }
 
   /// @brief Predict Kalman filters forward on a frame-drop (no measurement).
@@ -260,12 +246,8 @@ public:
     s.filtered_pitch_dot = filtered_pitch_dot_;
     s.has_filtered_rate = has_filtered_rate_;
     s.has_last_los_b = last_los_b_.has_value();
-    s.kalman_angle_variance = kalman_angle_variance_;
-    s.kalman_rate_variance = kalman_rate_variance_;
-    s.kalman_process_angle_variance = kalman_process_angle_variance_;
-    s.kalman_process_rate_variance = kalman_process_rate_variance_;
-    s.kalman_measurement_angle_variance = kalman_measurement_angle_variance_;
-    s.kalman_measurement_rate_variance = kalman_measurement_rate_variance_;
+    s.yaw_kalman = yaw_kalman_parameters_;
+    s.pitch_kalman = pitch_kalman_parameters_;
 
     s.yaw_kf_initialized = yaw_filter_.isInitialized();
     s.yaw_kf_angle = yaw_filter_.state()[0];
@@ -337,9 +319,9 @@ public:
     const double yaw_command_rate = yaw_dot + yaw_angle_gain * yaw_angle;
     const double pitch_angle_gain = pitch_angle_control_gain_;
     const double pitch_command_rate =
-        // pitch_dot;
+        pitch_dot;
         // pitch_angle_gain * pitch_angle;
-        pitch_dot + pitch_angle_gain * pitch_angle;
+        // pitch_dot + pitch_angle_gain * pitch_angle;
     const double yaw_overload_g = yaw_navigation_ratio_ *
                                   yaw_closing_velocity_ * yaw_command_rate /
                                   guidance_detail::kGravity;
@@ -359,6 +341,15 @@ public:
   }
 
 private:
+  static void configureKalmanFilter(kalman_utils::AxisKalmanFilter &filter,
+                                    const KalmanFilterParameters &parameters) {
+    filter.configure(parameters.angle_variance, parameters.rate_variance,
+                     parameters.process_angle_variance,
+                     parameters.process_rate_variance,
+                     parameters.measurement_angle_variance,
+                     parameters.measurement_rate_variance);
+  }
+
   std::array<double, 3> pixelToCameraLos(double target_x,
                                          double target_y) const {
     const double x_n = (target_x - cx_) / fx_;
@@ -451,12 +442,8 @@ private:
   bool has_filtered_rate_{false};
   std::optional<std::array<double, 3>> last_los_b_;
 
-  double kalman_angle_variance_{0.05};
-  double kalman_rate_variance_{1.0};
-  double kalman_process_angle_variance_{0.0001};
-  double kalman_process_rate_variance_{0.02};
-  double kalman_measurement_angle_variance_{0.0025};
-  double kalman_measurement_rate_variance_{10.0};
+  KalmanFilterParameters yaw_kalman_parameters_;
+  KalmanFilterParameters pitch_kalman_parameters_;
   kalman_utils::AxisKalmanFilter yaw_filter_;
   kalman_utils::AxisKalmanFilter pitch_filter_;
 

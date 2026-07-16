@@ -34,10 +34,10 @@ dart_guidance:
     # yaw / pitch 轴向独立制导律参数
     yaw_navigation_ratio: 3.0
     pitch_navigation_ratio: 3.0
-    yaw_closing_velocity: 13.0
-    pitch_closing_velocity: 13.0
+    yaw_closing_velocity: 14.0
+    pitch_closing_velocity: 14.0
     yaw_angle_control_gain: 0.0
-    pitch_angle_control_gain: 0.0
+    pitch_angle_control_gain: 1.0
     yaw_max_overload_g: 0.7
     pitch_max_overload_g: 0.7
     yaw_output_sign: -1.0          # 偏航过载输出符号
@@ -54,15 +54,30 @@ dart_guidance:
 
     # ---- 卡尔曼滤波（2 状态: 角度 + 角速率） ----
     use_kalman_filter: true
-    # 初始不确定性
+
+    # legacy fallback: 若没有配置轴向参数，则使用这组共用值
     kalman_angle_variance: 0.05            # P_00 初值 [rad²]
     kalman_rate_variance: 1.0              # P_11 初值 [(rad/s)²]
-    # 过程噪声（匀速模型）
     kalman_process_angle_variance: 0.0001  # Q_00 [rad²]
     kalman_process_rate_variance: 0.02     # Q_11 [(rad/s)²]
-    # 量测噪声（直接观测, H = I）
     kalman_measurement_angle_variance: 0.0025   # R_00 [rad²]
     kalman_measurement_rate_variance: 0.1   # R_11 [(rad/s)²]
+
+    # yaw 轴 Kalman 参数
+    yaw_kalman_angle_variance: 0.05
+    yaw_kalman_rate_variance: 1.0
+    yaw_kalman_process_angle_variance: 0.0001
+    yaw_kalman_process_rate_variance: 0.02
+    yaw_kalman_measurement_angle_variance: 0.0025
+    yaw_kalman_measurement_rate_variance: 10.0
+
+    # pitch 轴 Kalman 参数
+    pitch_kalman_angle_variance: 0.05
+    pitch_kalman_rate_variance: 1.0
+    pitch_kalman_process_angle_variance: 0.0001
+    pitch_kalman_process_rate_variance: 0.02
+    pitch_kalman_measurement_angle_variance: 0.0025
+    pitch_kalman_measurement_rate_variance: 0.1
 
     # ---- 指数滤波备选（仅 KF 关闭时使用） ----
     rate_filter_alpha: -1.0

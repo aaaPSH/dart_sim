@@ -5,6 +5,9 @@ Examples:
   # Fire with yaw=5 deg, pitch=30 deg, speed=25 m/s
   python3 fire_dart.py --yaw 5 --pitch 30 --speed 25
 
+  # Fire with a 720 deg/s roll-rate disturbance about the dart +x axis
+  python3 fire_dart.py --speed 25 --roll-rate 720
+
   # Only reload the dart at new angles without firing
   python3 fire_dart.py --yaw 10 --pitch 45 --load-only
 
@@ -40,6 +43,13 @@ def main():
     parser.add_argument(
         "--speed", type=float, default=None,
         help="Launch speed in m/s.",
+    )
+    parser.add_argument(
+        "--roll-rate", type=float, default=None,
+        help=(
+            "Initial roll angular velocity disturbance in deg/s around the "
+            "dart +x axis."
+        ),
     )
     parser.add_argument(
         "--load-only", action="store_true",
@@ -79,11 +89,13 @@ def main():
     ns = args.namespace.rstrip("/")
     pitch_topic = f"{ns}/pitch_deg"
     yaw_topic = f"{ns}/yaw_deg"
+    roll_rate_topic = f"{ns}/roll_rate_deg_s"
     load_topic = f"{ns}/load"
     fire_topic = f"{ns}/fire"
 
     pitch_pub = node.create_publisher(Float64, pitch_topic, 10)
     yaw_pub = node.create_publisher(Float64, yaw_topic, 10)
+    roll_rate_pub = node.create_publisher(Float64, roll_rate_topic, 10)
     load_pub = node.create_publisher(Empty, load_topic, 10)
     fire_pub = node.create_publisher(Float64, fire_topic, 10)
 
@@ -96,6 +108,10 @@ def main():
         if (
             pitch_pub.get_subscription_count() > 0
             and yaw_pub.get_subscription_count() > 0
+            and (
+                args.roll_rate is None
+                or roll_rate_pub.get_subscription_count() > 0
+            )
             and load_pub.get_subscription_count() > 0
             and fire_pub.get_subscription_count() > 0
         ):
@@ -125,7 +141,17 @@ def main():
         node.get_logger().info(f"Set pitch to {args.pitch:.2f} deg")
         time.sleep(delay)
 
-    # Step 3: Load only, or fire. For normal firing we do not publish /load
+    # Step 3: Set launch roll-rate disturbance
+    if args.roll_rate is not None:
+        msg = Float64()
+        msg.data = args.roll_rate
+        roll_rate_pub.publish(msg)
+        node.get_logger().info(
+            f"Set launch roll rate to {args.roll_rate:.2f} deg/s"
+        )
+        time.sleep(delay)
+
+    # Step 4: Load only, or fire. For normal firing we do not publish /load
     # first: the controller handles "load then fire" atomically when /fire is
     # received, avoiding cross-topic ordering races between /load and /fire.
     if args.load_only:
